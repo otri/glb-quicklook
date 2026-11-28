@@ -2,7 +2,10 @@
 "In Finder, select a .glb file and press the Space bar to preview it." = "Finder で .glb ファイルを選択し、スペースキーを押すとプレビューできます。";
 "Open…" = "開く…";
 "Couldn’t load the model" = "読み込みに失敗しました";
-"Toggle background color" = "背景色を切り替え";
+"Preview Background" = "プレビューの背景";
+"Follow System" = "システム設定に従う";
+"Light Mode" = "ライトモード";
+"Dark Mode" = "ダークモード";
 "Unable to preview this model: %@." = "このモデルをプレビューできません。理由：%@。";
 "The model has no scene to preview." = "プレビューできるシーンがありません。";
 "Invalid GLB header" = "GLB ヘッダーが無効です";

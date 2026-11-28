@@ -2,7 +2,10 @@
 "In Finder, select a .glb file and press the Space bar to preview it." = "In Finder, select a .glb file and press the Space bar to preview it.";
 "Open…" = "Open…";
 "Couldn’t load the model" = "Couldn’t load the model";
-"Toggle background color" = "Toggle background color";
+"Preview Background" = "Preview Background";
+"Follow System" = "Follow System";
+"Light Mode" = "Light Mode";
+"Dark Mode" = "Dark Mode";
 "Unable to preview this model: %@." = "Unable to preview this model: %@.";
 "The model has no scene to preview." = "The model has no scene to preview.";
 "Invalid GLB header" = "Invalid GLB header";

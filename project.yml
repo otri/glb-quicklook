@@ -91,6 +91,9 @@ targets:
       path: PreviewExtension/PreviewExtension.entitlements
       properties:
         com.apple.security.app-sandbox: true
+        # Share only the appearance domain with the host, including in ad-hoc builds.
+        com.apple.security.temporary-exception.shared-preference.read-write:
+          - jp.trapple.GLBQuickLook.Appearance
     info:
       path: PreviewExtension/Info.plist
       properties:

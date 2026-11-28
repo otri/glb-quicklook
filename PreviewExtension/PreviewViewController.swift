@@ -69,8 +69,7 @@ class PreviewViewController: NSViewController, QLPreviewingController {
             throw error
         }
         let hostingView = NSHostingView(
-            rootView: ModelPreviewView(modelEntity: entity, transform: ModelTransformController(),
-                                       backgroundDefaults: .standard))
+            rootView: ModelPreviewView(modelEntity: entity, transform: ModelTransformController()))
         hostingView.frame = view.bounds
         hostingView.autoresizingMask = [.width, .height]
         view.addSubview(hostingView)
