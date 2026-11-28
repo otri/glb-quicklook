@@ -1,0 +1,13 @@
+float3 illuminate(float3 n, float3 v, float3 l, float3 albedo, float roughness, float metallic) {
+    float nl = saturate(dot(n, l)), nv = max(dot(n, v), 1e-4f);
+    float3 h = normalize(l + v);
+    float nh = saturate(dot(n, h)), vh = saturate(dot(v, h));
+    float a2 = max(powr(roughness, 4.0f), 1e-5f);
+    float d = nh * nh * (a2 - 1) + 1;
+    float distribution = a2 / max(M_PI_F * d * d, 1e-8f);
+    float visibility = 0.5f / max(nl * sqrt(nv * nv * (1-a2) + a2)
+                                   + nv * sqrt(nl * nl * (1-a2) + a2), 1e-5f);
+    float3 f0 = mix(float3(0.04), albedo, metallic);
+    float3 fresnel = f0 + (1-f0) * powr(1-vh, 5.0f);
+    return nl * ((1-fresnel) * albedo * (1-metallic) / M_PI_F + distribution * visibility * fresnel);
+}

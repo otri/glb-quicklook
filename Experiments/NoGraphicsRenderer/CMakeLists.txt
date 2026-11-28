@@ -39,7 +39,7 @@ if(EXISTS "${VENDOR}/GLTFKit2.framework" AND EXISTS "${KTX}/libktx.a")
             -c "${CMAKE_CURRENT_SOURCE_DIR}/UASTC/Transcode.metal" -o transcode.air
         COMMAND "${XCRUN}" -sdk macosx metallib model.air transcode.air -o model.metallib
         COMMAND "${XXD}" -i -n model_shader model.metallib model_shader.h
-        BYPRODUCTS model.air transcode.air model.metallib DEPENDS Model.metal UASTC/Transcode.metal VERBATIM)
+        BYPRODUCTS model.air transcode.air model.metallib DEPENDS Model.metal StudioLighting.metalh UASTC/Transcode.metal VERBATIM)
     # Compile the model experiment against a private, reproducibly patched copy.
     # FetchContent's pinned checkout can be shared or read-only.
     enable_language(OBJCXX)
@@ -75,4 +75,29 @@ if(EXISTS "${VENDOR}/GLTFKit2.framework" AND EXISTS "${KTX}/libktx.a")
         DEPENDS ${SWIFT_SOURCES} ModelGPU.h model_gpu $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
         VERBATIM)
     add_custom_target(glb-model-frame DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/bin/glb-model-frame")
+endif()
+
+if(TARGET glb-model-frame)
+    set(FURNITURE "${CMAKE_CURRENT_SOURCE_DIR}/Furniture")
+    set(MESHOPT "${VENDOR}/source/GLTFKit2/deps/meshoptimizer")
+    add_library(furniture_blocks SHARED "${FURNITURE}/Blocks.cpp"
+        "${MESHOPT}/indexcodec.cpp" "${MESHOPT}/vertexcodec.cpp" "${MESHOPT}/vertexfilter.cpp")
+    target_compile_features(furniture_blocks PRIVATE cxx_std_20)
+    target_compile_options(furniture_blocks PRIVATE -O3)
+    target_include_directories(furniture_blocks PRIVATE "${KTX}/Headers")
+    target_link_libraries(furniture_blocks PRIVATE "${KTX}/libktx.a")
+    set_target_properties(furniture_blocks PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin")
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bin/furniture.metallib"
+        COMMAND ${CMAKE_COMMAND} -E make_directory bin
+        COMMAND "${XCRUN}" -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0
+            -c "${FURNITURE}/Furniture.metal" -o furniture.air
+        COMMAND "${XCRUN}" -sdk macosx metallib furniture.air -o bin/furniture.metallib
+        DEPENDS "${FURNITURE}/Furniture.metal" StudioLighting.metalh BYPRODUCTS furniture.air VERBATIM)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bin/furniture-render"
+        COMMAND ${CMAKE_COMMAND} -E make_directory bin
+        COMMAND "${XCRUN}" -sdk macosx swiftc -O -parse-as-library -target arm64-apple-macos26.0
+            "${FURNITURE}/Renderer.swift" -o bin/furniture-render
+        DEPENDS "${FURNITURE}/Renderer.swift" VERBATIM)
+    add_custom_target(furniture-corpus DEPENDS furniture_blocks
+        "${CMAKE_CURRENT_BINARY_DIR}/bin/furniture.metallib" "${CMAKE_CURRENT_BINARY_DIR}/bin/furniture-render")
 endif()

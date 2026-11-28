@@ -62,3 +62,40 @@ python3 Experiments/NoGraphicsRenderer/profile_corpus.py \
 ```
 
 The output directory contains the selection and exclusions in `manifest.json`, per-process timings in `observations.jsonl`, and the rendered PNGs for each product and LOD. [M2 Max corpus results](../../Benchmarks/2026-11-29-m2-max-corpus.md)
+
+## Warm renderer for the complete furniture library
+
+The `furniture-corpus` target draws every full-detail product in the local ABO export at 768 × 512. It uses native Metal, the pinned meshoptimizer and libktx, and the studio lighting function shared with the NoGraphicsAPI experiment. It supports the corpus’s indexed static geometry, node transforms, multiple primitives, optional material maps, opaque/masked/blended materials, and both mip filters found in the export. It uses the catalog’s fitted camera distance for each product.
+
+Use the same vendor checkout and CMake configuration as the model comparison above. To draw directly from the original GLBs with a warm renderer, run:
+
+```sh
+cmake --build build/nographics-renderer --target furniture-corpus --parallel
+runner=Experiments/NoGraphicsRenderer/Furniture/corpus.py
+dataset="$HOME/Downloads/_Furniture_abo_glb"
+out=build/whole-furniture
+bin=build/nographics-renderer/bin
+python3 "$runner" stream "$dataset" "$out" --bin "$bin"
+```
+
+The stream uses five preparation workers by default. Each decodes meshopt streams in their original quantized vertex formats, validates index bounds, and transcodes the source KTX2 mips into native ETC2 RGB or ASTC 4×4 blocks. The GPU draws each product as its data becomes available. The stream removes its transient prepared files after readback. `source-frames.jsonl` records source-open through verified pixels, including waiting for the shared renderer.
+
+For repeated browsing or the fastest full sweep, retain the prepared files and reuse them:
+
+```sh
+python3 "$runner" prepare "$dataset" "$out" --bin "$bin"
+python3 "$runner" render "$dataset" "$out" --bin "$bin" --input pipeline
+python3 "$runner" render "$dataset" "$out" --bin "$bin" --input buffered --save-frames
+```
+
+Preparation writes each product atomically and checks its source SHA-256 and camera distance on subsequent preparation runs. The reader takes locally generated prepared files. Run preparation again after changing the source catalog. The prepared geometry and every texture mip occupy about 58.5 GiB for this export. Buffer offsets, image dimensions, and draw ranges are checked when opened.
+
+| Reader | Use |
+| --- | --- |
+| `pipeline` (default) | Sweep a list with one model reading ahead into a second shared Metal buffer while the current model draws. |
+| `buffered` | Open one model on demand using a reusable shared Metal buffer. |
+| `mapped` | Wrap each prepared file with a page-aligned Metal buffer using `mmap` and `bytesNoCopy`. |
+
+Each reader reuses the device, render targets, pipelines, and a bounded pool of compressed destination textures. It loads and uploads every mip for each model. The reported per-model time starts when the reader requests the file and ends after GPU completion, including any queue wait. The overall sweep also includes process initialization, one priming draw, and readback, foreground checks and pixel checksums for every product. Add `--save-frames` to write JPEGs to `frames/` after the timed draw. The per-product log is `frames-<reader>.jsonl` and the elapsed time for the sweep is in `run-<reader>.json`. The experiment runs offscreen on macOS and is separate from the shipping Quick Look extension.
+
+[Full-corpus M2 Max results](../../Benchmarks/2026-11-29-m2-max-full-furniture.md)
