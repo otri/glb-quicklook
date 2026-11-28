@@ -13,7 +13,7 @@ struct GLBQuickLookApp: App {
                     .foregroundStyle(.secondary)
                 Text("GLB Quick Look")
                     .font(.title2)
-                Text("Finder で .glb を選んでスペースキーを押すとプレビューされます。\n.glb をこのアプリで開く (または ⌘O) と単体ビューアで表示されます。")
+                Text("Select a .glb file in Finder and press the Space bar to preview it.\nTo open a model in its own window, press ⌘O in this app.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
             }
@@ -22,7 +22,7 @@ struct GLBQuickLookApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("開く…") { appDelegate.openDocument() }
+                Button("Open…") { appDelegate.openDocument() }
                     .keyboardShortcut("o")
             }
         }

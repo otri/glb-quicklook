@@ -17,7 +17,7 @@ struct ViewerHostView: View {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 32))
                         .foregroundStyle(.secondary)
-                    Text("読み込みに失敗しました")
+                    Text("Couldn’t load the model")
                     Text(loadError.localizedDescription)
                         .font(.caption)
                         .foregroundStyle(.secondary)

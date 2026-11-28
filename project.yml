@@ -1,5 +1,6 @@
 name: GLBQuickLook
 options:
+  developmentLanguage: en
   bundleIdPrefix: jp.trapple
   deploymentTarget:
     macOS: "15.0"
@@ -32,6 +33,7 @@ targets:
     platform: macOS
     sources:
       - GLBQuickLook
+      - Localization
       - Shared
       - path: ThirdParty/GLTFKit2
         includes: ["*.swift"]
@@ -42,6 +44,7 @@ targets:
       properties:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDisplayName: GLB Quick Look
         NSPrincipalClass: NSApplication
         NSMainStoryboardFile: ""
         CFBundleDocumentTypes:
@@ -69,6 +72,7 @@ targets:
     platform: macOS
     sources:
       - PreviewExtension
+      - Localization
       - Shared
       - path: ThirdParty/GLTFKit2
         includes: ["*.swift"]

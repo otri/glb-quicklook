@@ -39,7 +39,8 @@ struct ModelPreviewView: View {
             }
             .buttonStyle(.plain)
             .padding(10)
-            .help("背景色を切り替え")
+            .accessibilityLabel("Toggle background color")
+            .help("Toggle background color")
         }
     }
 }
