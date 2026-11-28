@@ -415,11 +415,12 @@ class GLTFRealityKitResourceContext {
     }
 
     @MainActor func texture(for gltfTextureParams: GLTFTextureParams, channels: ColorMask,
-                            semantic: RealityKit.TextureResource.Semantic) -> RealityKit.PhysicallyBasedMaterial.Texture?
+                            semantic: RealityKit.TextureResource.Semantic) async throws -> RealityKit.PhysicallyBasedMaterial.Texture?
     {
         let gltfTexture = gltfTextureParams.texture
         guard let image = (gltfTexture.basisUSource ?? gltfTexture.webpSource ?? gltfTexture.source) else { return nil }
-        if let resource = textureResource(for:image, channels: channels, semantic: semantic) {
+        try Task.checkCancellation()
+        if let resource = try await textureResource(for:image, channels: channels, semantic: semantic) {
             let descriptor = MTLSamplerDescriptor(from: gltfTexture.sampler ?? GLTFTextureSampler())
             let sampler = MaterialParameters.Texture.Sampler(descriptor)
             return RealityKit.PhysicallyBasedMaterial.Texture(resource, sampler: sampler)
@@ -428,7 +429,7 @@ class GLTFRealityKitResourceContext {
     }
 
     @MainActor func textureResource(for gltfImage: GLTFImage, channels: ColorMask,
-                                    semantic: RealityKit.TextureResource.Semantic) -> RealityKit.TextureResource?
+                                    semantic: RealityKit.TextureResource.Semantic) async throws -> RealityKit.TextureResource?
     {
         let existingResources = textureResourcesForImageIdentifiers[gltfImage.identifier]
         if let existingMatch = existingResources?.first(where: { $0.1 == channels })?.0 {
@@ -438,45 +439,44 @@ class GLTFRealityKitResourceContext {
         #if compiler(>=6.0)
         if #available(macOS 15.0, iOS 18.0, visionOS 2.0, *) {
             if gltfImage.inferMediaType() == GLTFMediaTypeKTX2 {
-                let mtlTexture = gltfImage.newTexture(with: device)
+                let mtlTexture = await decodeTexture(gltfImage)
+                try Task.checkCancellation()
                 guard let sourceTexture = mtlTexture else { return nil }
-                do {
-                    let lowLevelDesc = LowLevelTexture.Descriptor(textureType: sourceTexture.textureType,
-                                                                  pixelFormat: sourceTexture.pixelFormat,
-                                                                  width: sourceTexture.width,
-                                                                  height: sourceTexture.height,
-                                                                  depth: sourceTexture.depth,
-                                                                  mipmapLevelCount: sourceTexture.mipmapLevelCount,
-                                                                  arrayLength: sourceTexture.arrayLength,
-                                                                  textureUsage: [.shaderRead],
-                                                                  swizzle: channels.textureSwizzle)
-                    let lowLevelTexture = try LowLevelTexture(descriptor: lowLevelDesc)
-                    if let commandBuffer = commandQueue.makeCommandBuffer() {
-                        let targetTexture = lowLevelTexture.replace(using: commandBuffer)
-                        if let blitEncoder = commandBuffer.makeBlitCommandEncoder() {
-                            blitEncoder.copy(from: sourceTexture, to: targetTexture)
-                            blitEncoder.endEncoding()
-                        }
-                        commandBuffer.commit()
-                    }
-                    let resource = try TextureResource(from: lowLevelTexture)
-                    if textureResourcesForImageIdentifiers[gltfImage.identifier] != nil {
-                        textureResourcesForImageIdentifiers[gltfImage.identifier]!.append((resource, channels))
-                    } else {
-                        textureResourcesForImageIdentifiers[gltfImage.identifier] = [(resource, channels)]
-                    }
-                    return resource
-                } catch {
-                    print("[GLTFKit2] Error occurred when converting KTX2 texture to RealityKit TextureResource: \(error)")
-                    return nil
+                let lowLevelDesc = LowLevelTexture.Descriptor(textureType: sourceTexture.textureType,
+                                                              pixelFormat: sourceTexture.pixelFormat,
+                                                              width: sourceTexture.width,
+                                                              height: sourceTexture.height,
+                                                              depth: sourceTexture.depth,
+                                                              mipmapLevelCount: sourceTexture.mipmapLevelCount,
+                                                              arrayLength: sourceTexture.arrayLength,
+                                                              textureUsage: [.shaderRead],
+                                                              swizzle: channels.textureSwizzle)
+                let lowLevelTexture = try LowLevelTexture(descriptor: lowLevelDesc)
+                guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+                    throw ViewerModelError.invalidModel("Metal resources are unavailable")
                 }
+                let targetTexture = lowLevelTexture.replace(using: commandBuffer)
+                guard let encoder = commandBuffer.makeBlitCommandEncoder() else {
+                    throw ViewerModelError.invalidModel("Metal resources are unavailable")
+                }
+                encoder.copy(from: sourceTexture, to: targetTexture)
+                encoder.endEncoding()
+                await withCheckedContinuation { continuation in
+                    commandBuffer.addCompletedHandler { _ in continuation.resume() }
+                    commandBuffer.commit()
+                }
+                if let error = commandBuffer.error { throw error }
+                let resource = try await TextureResource(from: lowLevelTexture)
+                textureResourcesForImageIdentifiers[gltfImage.identifier, default: []].append((resource, channels))
+                return resource
             }
         }
         #endif
 
         var cgImage = cgImagesForImageIdentifiers[gltfImage.identifier]
         if cgImage == nil {
-            cgImage = gltfImage.newCGImage()?.takeRetainedValue()
+            cgImage = await decodeImage(gltfImage)
+            try Task.checkCancellation()
             if cgImage != nil {
                 #if os(visionOS)
                 // Image decoding is not as robust on visionOS as on other platforms,
@@ -489,10 +489,10 @@ class GLTFRealityKitResourceContext {
         guard let originalImage = cgImage else { return nil }
 
         guard let sourceImage = (channels == .all) ? originalImage :
-                singleChannelImage(from: originalImage, channels: channels) else { return nil }
+                await singleChannelImage(from: originalImage, channels: channels) else { return nil }
 
         let options = TextureResource.CreateOptions(semantic: semantic)
-        guard let resource = try? TextureResource.generate(from: sourceImage, options: options) else { return nil }
+        let resource = try await TextureResource(image: sourceImage, options: options)
         if textureResourcesForImageIdentifiers[gltfImage.identifier] != nil {
             textureResourcesForImageIdentifiers[gltfImage.identifier]!.append((resource, channels))
         } else {
@@ -502,7 +502,15 @@ class GLTFRealityKitResourceContext {
         return resource
     }
 
-    func singleChannelImage(from cgImage: CGImage, channels: ColorMask) -> CGImage? {
+    private func decodeTexture(_ image: GLTFImage) async -> MTLTexture? {
+        image.newTexture(with: device)
+    }
+
+    private func decodeImage(_ image: GLTFImage) async -> CGImage? {
+        image.newCGImage()?.takeRetainedValue()
+    }
+
+    func singleChannelImage(from cgImage: CGImage, channels: ColorMask) async -> CGImage? {
         guard (cgImage.colorSpace?.model == .rgb) else {
             // Can't extract from a non-RGB[A] image with this method. Fall back to the input image hoping it's monochrome.
             return cgImage
@@ -511,7 +519,7 @@ class GLTFRealityKitResourceContext {
         guard var inputBuffer = try? vImage_Buffer(cgImage: cgImage, format: inputFormat) else { return nil }
         defer { inputBuffer.free() }
         var outputBuffer = vImage_Buffer()
-        vImageBuffer_Init(&outputBuffer, inputBuffer.height, inputBuffer.width, inputFormat.bitsPerPixel, vImage_Flags())
+        guard vImageBuffer_Init(&outputBuffer, inputBuffer.height, inputBuffer.width, 8, vImage_Flags()) == kvImageNoError else { return nil }
         defer { outputBuffer.data.deallocate() }
         var channel = 0
         switch (channels) { case .red: channel = 0; case .green: channel = 1; case .blue: channel = 2; default: break }
@@ -591,10 +599,13 @@ public class ViewerGLTFRealityKitLoader {
     private var skeletonIDsByJointName: [String: [/*MeshResource.Skeleton.ID*/String]] = [:]
     private var skeletonTransformsByJointName : [String: Transform] = [:]
 
-    static func load(from url: URL, progress: (@Sendable (ModelLoadStage) -> Void)? = nil) async throws -> RealityKit.Entity {
+    static func load(from url: URL, budget: ModelLoadBudget = ModelLoadBudget(),
+                     progress: (@Sendable (ModelLoadStage) -> Void)? = nil) async throws -> RealityKit.Entity {
         try Task.checkCancellation()
         progress?(.preflight)
-        try GLBPreflight.validate(url: url)
+        defer { withExtendedLifetime(budget) {} }
+        try GLBPreflight.validate(url: url, budget: budget)
+        try Task.checkCancellation()
         progress?(.parsing)
         let asset = try GLTFAsset(url: url)
         for accessor in asset.accessors where accessor.componentType == .float && accessor.bufferView?.meshoptCompression != nil {
@@ -612,11 +623,17 @@ public class ViewerGLTFRealityKitLoader {
         }
         try Task.checkCancellation()
         if let scene = asset.defaultScene {
-            return try await MainActor.run {
-                try Task.checkCancellation()
-                progress?(.conversion)
-                return try convert(scene: scene, asset: asset)
+            progress?(.conversion)
+            let loader = ViewerGLTFRealityKitLoader(budget: budget)
+            if progress != nil {
+                var pending = scene.nodes
+                while let node = pending.popLast() {
+                    try Task.checkCancellation()
+                    loader.totalNodes += 1
+                    pending.append(contentsOf: node.childNodes)
+                }
             }
+            return try await loader.convert(scene: scene, asset: asset, progress: progress)
         } else {
             throw NSError(domain: GLTFErrorDomain,
                           code: 1020,
@@ -624,40 +641,54 @@ public class ViewerGLTFRealityKitLoader {
         }
     }
 
-    @MainActor public static func convert(scene: GLTFScene) throws -> RealityKit.Entity {
-        let instance = ViewerGLTFRealityKitLoader()
-        return try instance.convert(scene: scene, asset: nil)
-    }
+    private let budget: ModelLoadBudget
 
-    @MainActor public static func convert(scene: GLTFScene, asset: GLTFAsset?) throws -> RealityKit.Entity {
-        let instance = ViewerGLTFRealityKitLoader()
-        return try instance.convert(scene: scene, asset: asset)
-    }
+    private init(budget: ModelLoadBudget) { self.budget = budget }
 
-    @MainActor func convert(scene: GLTFScene, asset: GLTFAsset? = nil) throws -> RealityKit.Entity {
+    private var totalNodes = 0
+    private var convertedNodes = 0
+    private var lastProgress = ContinuousClock.now
+    private var report: (@Sendable (ModelLoadStage) -> Void)?
+
+    @MainActor private func convert(scene: GLTFScene, asset: GLTFAsset,
+                                    progress: (@Sendable (ModelLoadStage) -> Void)?) async throws -> RealityKit.Entity {
+        report = progress
         let context = try GLTFRealityKitResourceContext()
 
         let rootEntity = Entity()
         rootEntity.name = "glTF_\(scene.name ?? "Scene")_Root"
 
-        let rootNodes = try scene.nodes.map { try self.convert(node: $0, context: context) }
-        for rootNode in rootNodes {
-            rootEntity.addChild(rootNode)
+        for node in scene.nodes {
+            rootEntity.addChild(try await convert(node: node, context: context))
         }
 
         // TODO: Morph targets
 
         if #available(macOS 14.0, iOS 17.0, visionOS 2.0, *) {
-            for animation in asset?.animations ?? [] {
-                let rkAnimation = try? convert(animation: animation)
-                rkAnimation?.store(in: rootEntity)
+            for animation in asset.animations {
+                try Task.checkCancellation()
+                do {
+                    let resource = try await convert(animation: animation)
+                    resource.store(in: rootEntity)
+                } catch ViewerModelError.insufficientMemory {
+                    throw ViewerModelError.insufficientMemory
+                } catch {
+                    try Task.checkCancellation()
+                    // Keep previewing models whose animations RealityKit cannot represent.
+                }
             }
         }
 
         return rootEntity
     }
 
-    @MainActor func convert(node gltfNode: GLTFNode, context: GLTFRealityKitResourceContext) throws -> RealityKit.Entity {
+    @MainActor func convert(node gltfNode: GLTFNode, context: GLTFRealityKitResourceContext) async throws -> RealityKit.Entity {
+        try Task.checkCancellation()
+        if lastProgress.duration(to: .now) >= .milliseconds(100) {
+            report?(.convertedNodes(convertedNodes, total: totalNodes))
+            lastProgress = .now
+            await Task.yield()
+        }
         let nodeEntity = ModelEntity()
 
         // TODO: This only ensures uniqueness for unnamed nodes; the asset could still contain duplicate names.
@@ -690,7 +721,7 @@ public class ViewerGLTFRealityKitLoader {
         #endif
 
         if let gltfMesh = gltfNode.mesh,
-           let meshComponent = try convert(mesh: gltfMesh, skeleton: skeleton, context: context) {
+           let meshComponent = try await convert(mesh: gltfMesh, skeleton: skeleton, context: context) {
             nodeEntity.components.set(meshComponent)
         }
 
@@ -714,9 +745,10 @@ public class ViewerGLTFRealityKitLoader {
         }
 
         for childNode in gltfNode.childNodes {
-            nodeEntity.addChild(try convert(node: childNode, context: context))
+            nodeEntity.addChild(try await convert(node: childNode, context: context))
         }
 
+        convertedNodes += 1
         return nodeEntity
     }
 
@@ -748,7 +780,7 @@ public class ViewerGLTFRealityKitLoader {
     #endif
 
     @MainActor func convert(mesh gltfMesh: GLTFMesh, skeleton: Any? /*MeshResource.Skeleton?*/ = nil,
-                            context: GLTFRealityKitResourceContext) throws -> RealityKit.ModelComponent?
+                            context: GLTFRealityKitResourceContext) async throws -> RealityKit.ModelComponent?
     {
         var skeletonID: String?
         #if compiler(>=6.0) || os(visionOS)
@@ -760,17 +792,14 @@ public class ViewerGLTFRealityKitLoader {
         #endif
 
         typealias PartMaterialPair = (MeshResource.Part, any RealityKit.Material)
-        var primitiveMaterialIndex: Int = 0
-        let partsAndMaterials = try gltfMesh.primitives.compactMap { primitive -> PartMaterialPair? in
-            if let part = try self.convert(primitive: primitive, materialIndex: primitiveMaterialIndex, 
-                                       skeletonID: skeletonID, context:context)
-            {
-                let material = try self.convert(material: primitive.material, context: context)
-                primitiveMaterialIndex += 1
-                return (part, material)
+        var partsAndMaterials: [PartMaterialPair] = []
+        for primitive in gltfMesh.primitives {
+            try Task.checkCancellation()
+            if let part = try await convert(primitive: primitive, materialIndex: partsAndMaterials.count,
+                                            skeletonID: skeletonID) {
+                let material = try await convert(material: primitive.material, context: context)
+                partsAndMaterials.append((part, material))
             }
-            // If we fail to create a part from a primitive, omit it from the list.
-            return nil
         }
 
         if partsAndMaterials.count == 0 {
@@ -795,14 +824,26 @@ public class ViewerGLTFRealityKitLoader {
         }
         #endif
 
-        let meshResource = try MeshResource.generate(from: meshContents)
+        // Serial async publication can cost a scheduling interval per tile.
+        // Keep inline work bounded to a single small, already-normaled mesh.
+        let primitive = gltfMesh.primitives.first
+        let vertexCount = primitive?.attribute(forName: "POSITION")?.accessor.count ?? 0
+        let indexCount = primitive?.indices?.count ?? vertexCount
+        let meshResource: MeshResource
+        if gltfMesh.primitives.count == 1, skeleton == nil,
+           primitive?.attribute(forName: "NORMAL") != nil,
+           vertexCount <= 65_536, indexCount <= 393_216 {
+            meshResource = try MeshResource.generate(from: meshContents)
+        } else {
+            meshResource = try await MeshResource(from: meshContents)
+        }
+        try Task.checkCancellation()
         let modelComponent = ModelComponent(mesh: meshResource, materials: materials)
 
         return modelComponent
     }
 
-    func convert(primitive gltfPrimitive: GLTFPrimitive, materialIndex: Int = 0, skeletonID: String? = nil,
-                 context: GLTFRealityKitResourceContext) throws -> RealityKit.MeshResource.Part?
+    func convert(primitive gltfPrimitive: GLTFPrimitive, materialIndex: Int = 0, skeletonID: String? = nil) async throws -> RealityKit.MeshResource.Part?
     {
         if gltfPrimitive.primitiveType != .triangles {
             return nil
@@ -864,6 +905,7 @@ public class ViewerGLTFRealityKitLoader {
 
         // TODO: Support explicit bitangents and other user attributes?
 
+        try Task.checkCancellation()
         let indices: [UInt32]
         if let indexAccessor = gltfPrimitive.indices {
             guard let decoded = packedUInt32Array(for: indexAccessor),
@@ -882,7 +924,7 @@ public class ViewerGLTFRealityKitLoader {
     }
 
     @MainActor func convert(material gltfMaterial: GLTFMaterial?,
-                            context: GLTFRealityKitResourceContext) throws -> any RealityKit.Material
+                            context: GLTFRealityKitResourceContext) async throws -> any RealityKit.Material
     {
         guard let gltfMaterial = gltfMaterial else { return context.defaultMaterial }
 
@@ -891,7 +933,7 @@ public class ViewerGLTFRealityKitLoader {
             if let metallicRoughness = gltfMaterial.metallicRoughness {
                 material.color.tint = platformColor(for: metallicRoughness.baseColorFactor)
                 if let baseColorTexture = metallicRoughness.baseColorTexture {
-                    material.color.texture = context.texture(for: baseColorTexture, channels: .all, semantic: .color)
+                    material.color.texture = try await context.texture(for: baseColorTexture, channels: .all, semantic: .color)
                 }
             }
             if gltfMaterial.alphaMode == .mask {
@@ -906,43 +948,43 @@ public class ViewerGLTFRealityKitLoader {
             if let metallicRoughness = gltfMaterial.metallicRoughness {
                 material.baseColor.tint = platformColor(for: metallicRoughness.baseColorFactor)
                 if let baseColorTexture = metallicRoughness.baseColorTexture {
-                    material.baseColor.texture = context.texture(for: baseColorTexture,
+                    material.baseColor.texture = try await context.texture(for: baseColorTexture,
                                                                  channels: .all,
                                                                  semantic: .color)
                 }
                 material.roughness.scale = metallicRoughness.roughnessFactor
                 material.metallic.scale = metallicRoughness.metallicFactor
                 if let metallicRoughnessTexture = metallicRoughness.metallicRoughnessTexture {
-                    material.roughness.texture = context.texture(for: metallicRoughnessTexture,
+                    material.roughness.texture = try await context.texture(for: metallicRoughnessTexture,
                                                                  channels: .green,
                                                                  semantic: .scalar)
-                    material.metallic.texture = context.texture(for: metallicRoughnessTexture,
+                    material.metallic.texture = try await context.texture(for: metallicRoughnessTexture,
                                                                 channels: .blue,
                                                                 semantic: .scalar)
                 }
             }
             if let normal = gltfMaterial.normalTexture {
-                material.normal.texture = context.texture(for: normal, channels: .all, semantic: .normal)
+                material.normal.texture = try await context.texture(for: normal, channels: .all, semantic: .normal)
             }
             if let emissive = gltfMaterial.emissive {
                 material.emissiveIntensity = emissive.emissiveStrength
                 if let emissiveTexture = emissive.emissiveTexture {
-                    material.emissiveColor.texture = context.texture(for: emissiveTexture,
+                    material.emissiveColor.texture = try await context.texture(for: emissiveTexture,
                                                                      channels: .all,
                                                                      semantic: .color)
                 }
             }
             if let occlusion = gltfMaterial.occlusionTexture {
-                material.ambientOcclusion.texture = context.texture(for: occlusion, channels: .red, semantic: .scalar)
+                material.ambientOcclusion.texture = try await context.texture(for: occlusion, channels: .red, semantic: .scalar)
             }
             if let clearcoat = gltfMaterial.clearcoat {
                 material.clearcoat.scale = clearcoat.clearcoatFactor
                 if let clearcoatTexture = clearcoat.clearcoatTexture {
-                    material.clearcoat.texture = context.texture(for: clearcoatTexture, channels: .red, semantic: .raw)
+                    material.clearcoat.texture = try await context.texture(for: clearcoatTexture, channels: .red, semantic: .raw)
                 }
                 material.clearcoatRoughness.scale = clearcoat.clearcoatRoughnessFactor
                 if let clearcoatRoughnessTexture = clearcoat.clearcoatRoughnessTexture {
-                    material.clearcoatRoughness.texture = context.texture(for: clearcoatRoughnessTexture,
+                    material.clearcoatRoughness.texture = try await context.texture(for: clearcoatRoughnessTexture,
                                                                           channels: .green,
                                                                           semantic: .raw)
                 }
@@ -1001,7 +1043,15 @@ public class ViewerGLTFRealityKitLoader {
         return nil
     }
 
-    func convert(animation: GLTFAnimation) throws -> AnimationResource {
+    func convert(animation: GLTFAnimation) async throws -> AnimationResource {
+        // Resampling can produce many more transforms than the input keyframes.
+        func reserveFrames(from start: Float, through end: Float, step: Float, tracks: Int) throws {
+            let count = floor((Double(end) - Double(start)) / Double(step)) + 1
+            guard step > 0, count.isFinite, count >= 0 else {
+                throw ViewerModelError.invalidModel("Invalid animation")
+            }
+            try budget.reserve(ram: count * Double(tracks) * Double(MemoryLayout<Transform>.stride) * 2)
+        }
         let groupedChannels = animation.channels.reduce(into: [UUID : [GLTFAnimationChannel]]()) { partialResult, channel in
             guard let targetIdentifier = channel.target.node?.identifier else { return }
             if let _ = partialResult[targetIdentifier] {
@@ -1046,11 +1096,14 @@ public class ViewerGLTFRealityKitLoader {
                 jointAnimation.maxTime = max(jointAnimation.maxTime, transformSampler.endTime)
                 jointAnimation.sampleInterval = min(jointAnimation.sampleInterval, transformSampler.recommendedSampleInterval)
             } else {
-                let frames = stride(from: transformSampler.startTime,
+                try reserveFrames(from: transformSampler.startTime, through: transformSampler.endTime,
+                                  step: transformSampler.recommendedSampleInterval, tracks: 1)
+                let frames = try stride(from: transformSampler.startTime,
                                     through: transformSampler.endTime,
                                     by: transformSampler.recommendedSampleInterval).map
                 {
-                    transformSampler.transform(at: $0)
+                    try Task.checkCancellation()
+                    return transformSampler.transform(at: $0)
                 }
                 let sampledAnimation = SampledAnimation(frames: frames,
                                                         tweenMode: transformSampler.hasStepChannel ? .hold : .linear,
@@ -1061,8 +1114,11 @@ public class ViewerGLTFRealityKitLoader {
             }
         }
         if !jointAnimation.jointNames.isEmpty {
+            try reserveFrames(from: jointAnimation.minTime, through: jointAnimation.maxTime,
+                              step: jointAnimation.sampleInterval, tracks: jointAnimation.jointNames.count)
             var jointTransforms = [JointTransforms]()
             for t in stride(from: jointAnimation.minTime, through: jointAnimation.maxTime, by: jointAnimation.sampleInterval) {
+                try Task.checkCancellation()
                 let sampledTransforms = zip(jointAnimation.jointNames, jointAnimation.jointTransformSamplers).map { jointName, transformSampler -> Transform in
                     var jointTransform = transformSampler.transform(at: t)
                     if let ancestorTransform = skeletonTransformsByJointName[jointName] {
@@ -1093,7 +1149,7 @@ public class ViewerGLTFRealityKitLoader {
         }
 
         let groupAnimation = AnimationGroup(group: animations, name: name)
-        return try AnimationResource.generate(with: groupAnimation)
+        return try await MainActor.run { try AnimationResource.generate(with: groupAnimation) }
     }
 
     func platformColor(for vector: simd_float4) -> PlatformColor {

@@ -17,7 +17,7 @@ struct FuzzProbe {
     @MainActor
     static func attempt(_ url: URL, phase: String) async throws -> [String: Any] {
         emit("FUZZ_PHASE " + phase)
-        let entity = try await loadViewerEntity(from: url) { emit("FUZZ_STAGE " + $0.rawValue) }
+        let entity = try await loadViewerEntity(from: url) { emit("FUZZ_STAGE " + String(describing: $0)) }
         var stack = [entity]
         while let node = stack.popLast() {
             let matrix = node.transform.matrix

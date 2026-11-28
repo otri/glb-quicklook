@@ -5,12 +5,14 @@ import Foundation
 /// before GLTFKit2 constructs or traverses its object graph. This is a focused
 /// safety check, not a complete implementation of the glTF specification.
 enum GLBPreflight {
-    static func validate(url: URL) throws {
+    static func validate(url: URL, budget: ModelLoadBudget = ModelLoadBudget()) throws {
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        try budget.reserve(ram: Double(size) * 2)
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        try validate(data: data, baseURL: url)
+        try validate(data: data, baseURL: url, budget: budget)
     }
 
-    static func validate(data: Data, baseURL: URL) throws {
+    static func validate(data: Data, baseURL: URL, budget: ModelLoadBudget = ModelLoadBudget()) throws {
         func fail(_ reason: LocalizedStringResource) -> ViewerModelError { .invalidModel(reason) }
         func word(_ offset: Int) -> Int {
             Int(data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) })
@@ -31,6 +33,7 @@ enum GLBPreflight {
             switch kind {
             case 0x4E4F534A:
                 guard json == nil else { throw fail("Duplicate JSON chunk") }
+                try budget.reserve(ram: Double(length) * 8)
                 json = data[payload]
             case 0x004E4942:
                 guard binary == nil, json != nil else { throw fail("Invalid binary chunk order") }
@@ -106,12 +109,15 @@ enum GLBPreflight {
             }
             let bytes: Data
             if let uri = buffer["uri"] as? String {
+                try budget.reserve(ram: Double(declared) * 2)
                 if uri.hasPrefix("data:"), let comma = uri.firstIndex(of: ","),
                    uri[..<comma].hasSuffix(";base64"),
                    let decoded = Data(base64Encoded: String(uri[uri.index(after: comma)...])) {
                     bytes = decoded
                 } else if let resource = URL(string: uri, relativeTo: baseURL)?.absoluteURL,
                           resource.isFileURL {
+                    let actual = try resource.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? declared
+                    if actual > declared { try budget.reserve(ram: Double(actual - declared)) }
                     bytes = try Data(contentsOf: resource, options: .mappedIfSafe)
                 } else { throw fail("Unsupported buffer URI") }
             } else {
@@ -273,7 +279,55 @@ enum GLBPreflight {
                 }
             }
         }
-        for image in images { try reference(image["bufferView"], count: views.count, "images.bufferView") }
+        // Each mesh node currently creates its own RealityKit mesh. Count
+        // instances and expanded vertices/indices even for compressed buffers.
+        var meshBytes = [Double]()
+        for mesh in meshes {
+            var bytes = 0.0
+            for primitive in mesh["primitives"] as? [[String: Any]] ?? [] {
+                let attributes = primitive["attributes"] as? [String: Any]
+                if let position = attributes?["POSITION"] as? Int {
+                    let vertices = try integer(accessors[position]["count"], "accessors.count")
+                    // Position, generated normals/tangents, UVs and skin weights.
+                    bytes += Double(vertices) * 96
+                    let indices = primitive["indices"] as? Int
+                    let count = try indices.map { try integer(accessors[$0]["count"], "accessors.count") } ?? vertices
+                    bytes += Double(count) * 4
+                }
+            }
+            meshBytes.append(bytes)
+        }
+        let geometry = nodes.reduce(0.0) { $0 + (($1["mesh"] as? Int).map { meshBytes[$0] } ?? 0) }
+        var pixels = 0.0
+        for image in images {
+            try Task.checkCancellation()
+            try reference(image["bufferView"], count: views.count, "images.bufferView")
+            if let index = image["bufferView"] as? Int {
+                let view = views[index]
+                let buffer = try integer(view["buffer"], "bufferViews.buffer")
+                if let bytes = bufferBytes[buffer] {
+                    let start = bytes.startIndex + (try integer(view["byteOffset"], "bufferViews.byteOffset", default: 0))
+                    let length = try integer(view["byteLength"], "bufferViews.byteLength")
+                    pixels += ModelLoadBudget.texturePixels(bytes[start..<start + length])
+                }
+            } else if let uri = image["uri"] as? String {
+                if uri.hasPrefix("data:"), let comma = uri.firstIndex(of: ","),
+                   let bytes = Data(base64Encoded: String(uri[uri.index(after: comma)...])) {
+                    pixels += ModelLoadBudget.texturePixels(bytes)
+                } else if let resource = URL(string: uri, relativeTo: baseURL)?.absoluteURL,
+                          resource.isFileURL {
+                    if let size = try? resource.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                        try budget.reserve(ram: Double(size))
+                        if let bytes = try? Data(contentsOf: resource, options: .mappedIfSafe) {
+                            pixels += ModelLoadBudget.texturePixels(bytes)
+                        }
+                    }
+                }
+            }
+        }
+        let decoded = 512 * 1024 * 1024 - remainingDecodeBytes
+        // Allow for CPU staging, channel extraction and mipmapped GPU textures.
+        try budget.reserve(ram: geometry * 2 + pixels * 16 + Double(decoded), gpu: geometry + pixels * 16)
         for texture in textures {
             try reference(texture["source"], count: images.count, "textures.source")
             try reference(texture["sampler"], count: samplers.count, "textures.sampler")
