@@ -4,3 +4,5 @@ fixtures/
 vendor/
 .DS_Store
 __pycache__/
+
+/Artwork/CubeOrbit.png

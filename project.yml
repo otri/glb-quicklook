@@ -44,6 +44,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDisplayName: GLB Quick Look
+        CFBundleIconFile: AppIcon.icns
         NSPrincipalClass: NSApplication
         NSMainStoryboardFile: ""
         CFBundleDocumentTypes:
