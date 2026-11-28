@@ -19,3 +19,5 @@ A prebuilt executable can also run directly on a supported Mac. Success prints `
 ## First model comparison
 
 The next milestone is one real KTX2 furniture GLB with correctly framed geometry, base color, packed roughness/metallic and a normal map. The pinned public API accepts its own texture objects for the descriptor heap. Establish a working upload path and measure copies explicitly before attempting native Metal texture interop. Compare the same file in both renderers on the same Mac, including file-open to first textured frame, peak memory and visual checks. The probe's synthetic frame is a correctness check. [RealityKit loading baseline](../../Benchmarks/2026-11-29-abo-loader.md)
+
+The [loader and renderer handoff](HANDOFF.md) covers the verified MacBook checkout, offline dependencies, first fixture, texture-format compatibility and first-frame acceptance criteria.
