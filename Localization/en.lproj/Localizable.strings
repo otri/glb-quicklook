@@ -1,4 +1,5 @@
-"Select a .glb file in Finder and press the Space bar to preview it.\nTo open a model in its own window, press ⌘O in this app." = "Select a .glb file in Finder and press the Space bar to preview it.\nTo open a model in its own window, press ⌘O in this app.";
+"Drop a .glb model here." = "Drop a .glb model here.";
+"In Finder, select a .glb file and press the Space bar to preview it." = "In Finder, select a .glb file and press the Space bar to preview it.";
 "Open…" = "Open…";
 "Couldn’t load the model" = "Couldn’t load the model";
 "Toggle background color" = "Toggle background color";

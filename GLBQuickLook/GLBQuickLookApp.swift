@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 @main
 struct GLBQuickLookApp: App {
@@ -7,18 +6,7 @@ struct GLBQuickLookApp: App {
 
     var body: some Scene {
         WindowGroup {
-            VStack(spacing: 12) {
-                Image(systemName: "cube.transparent")
-                    .font(.system(size: 48))
-                    .foregroundStyle(.secondary)
-                Text("GLB Quick Look")
-                    .font(.title2)
-                Text("Select a .glb file in Finder and press the Space bar to preview it.\nTo open a model in its own window, press ⌘O in this app.")
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(40)
-            .frame(minWidth: 420, minHeight: 240)
+            ModelWindowView(document: ModelWindowDocument(), openAdditional: appDelegate.openViewer)
         }
         .commands {
             CommandGroup(replacing: .newItem) {

@@ -20,19 +20,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func openViewer(_ url: URL) {
+    func openViewer(_ url: URL) {
         let window = makeViewerWindow(url)
         window.center()
         window.makeKeyAndOrderFront(nil)
     }
 
     func makeViewerWindow(_ url: URL) -> NSWindow {
-        let viewer = ViewerHostView(url: url, transform: ModelTransformController())
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: true)
+        let viewer = ModelWindowView(document: ModelWindowDocument(url: url),
+                                     openAdditional: { [weak self] in self?.openViewer($0) },
+                                     didSelectFile: { [weak window] in window?.title = $0.lastPathComponent })
         let hosting = NSHostingController(rootView: viewer)
         // sizingOptions 既定値だと表示時にウィンドウが SwiftUI の最小サイズへ
         // 合わせ直され setContentSize が打ち消されるため、自動サイズ連動を切る
         hosting.sizingOptions = []
-        let window = NSWindow(contentViewController: hosting)
+        window.contentViewController = hosting
         window.title = url.lastPathComponent
         window.setContentSize(NSSize(width: 900, height: 660))
         // ARC 管理下で AppKit 側の解放と二重にならないようにする

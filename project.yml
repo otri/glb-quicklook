@@ -123,6 +123,10 @@ targets:
       - PreviewExtension/PreviewViewController.swift
       - GLBQuickLook/AppDelegate.swift
       - GLBQuickLook/ViewerHostView.swift
+      - GLBQuickLook/ModelWindowView.swift
+      - GLBQuickLook/WelcomeCubeView.swift
+      - path: GLBQuickLook/WelcomeCube.glb
+        buildPhase: resources
     dependencies:
       - framework: vendor/otri/current/GLTFKit2.framework
         embed: true

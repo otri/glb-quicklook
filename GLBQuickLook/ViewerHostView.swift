@@ -4,7 +4,7 @@ import RealityKit
 /// アプリ単体ビューア: ロード中/エラー表示を挟んで ModelPreviewView を出す
 struct ViewerHostView: View {
     let url: URL
-    let transform: ModelTransformController
+    @State private var transform = ModelTransformController()
     @State private var entity: Entity?
     @State private var loadError: Error?
 
