@@ -1,5 +1,7 @@
 # Building the NoGraphicsAPI GLB loader and renderer
 
+The first sofa milestone is complete. See the [MacBook results](../../Benchmarks/2026-11-29-m2-max-sofa.md) and [current build instructions](README.md#first-model-comparison). The original handoff follows.
+
 **First deliverable:** open the full-detail KTX2 sofa on OTriProMax, render its indexed mesh with base color, metallic/roughness and tangent-space normals, save a reference image, and measure file-open to first correctly textured frame against RealityKit on the same Mac. Keep this first comparison in the standalone experiment so opening a model in Finder continues to use the production loader.
 
 ## Pick up on the MacBook

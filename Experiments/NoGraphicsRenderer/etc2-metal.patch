@@ -1,0 +1,34 @@
+--- a/include/NoGraphicsAPI/NoGraphicsAPI.hpp
++++ b/include/NoGraphicsAPI/NoGraphicsAPI.hpp
+@@ -155,6 +155,9 @@
+     bc6h_sfloat,
+     bc7_srgb,
+     bc7_unorm,
++
++    etc2_rgb8_unorm,
++    etc2_rgb8_srgb,
+-
++
+     undefined, // Must remain last; preceding values are concrete texture formats.
+ };
+@@ -236,6 +239,9 @@
+             .block_extent = {.x = 1, .y = 1},
+             .bytes_per_block = 16,
+         };
++    case Format::etc2_rgb8_unorm:
++    case Format::etc2_rgb8_srgb:
++        return {.block_extent = {.x = 4, .y = 4}, .bytes_per_block = 8};
+     case Format::eac_rg:
+     case Format::astc_4x4_srgb:
+     case Format::astc_4x4_unorm:
+--- a/src/NoGraphicsAPIMetal.mm
++++ b/src/NoGraphicsAPIMetal.mm
+@@ -80,6 +80,8 @@
+     case Format::d32_float: return MTLPixelFormatDepth32Float;
+     case Format::s8_uint: return MTLPixelFormatStencil8;
+     case Format::d32_float_s8_uint: return MTLPixelFormatDepth32Float_Stencil8;
++    case Format::etc2_rgb8_unorm: return MTLPixelFormatETC2_RGB8;
++    case Format::etc2_rgb8_srgb: return MTLPixelFormatETC2_RGB8_sRGB;
+     case Format::eac_rg: return MTLPixelFormatEAC_RG11Unorm;
+     case Format::astc_4x4_srgb: return MTLPixelFormatASTC_4x4_sRGB;
+     case Format::astc_4x4_unorm: return MTLPixelFormatASTC_4x4_LDR;

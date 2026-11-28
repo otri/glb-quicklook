@@ -18,6 +18,35 @@ A prebuilt executable can also run directly on a supported Mac. Success prints `
 
 ## First model comparison
 
-The next milestone is one real KTX2 furniture GLB with correctly framed geometry, base color, packed roughness/metallic and a normal map. The pinned public API accepts its own texture objects for the descriptor heap. Establish a working upload path and measure copies explicitly before attempting native Metal texture interop. Compare the same file in both renderers on the same Mac, including file-open to first textured frame, peak memory and visual checks. The probe's synthetic frame is a correctness check. [RealityKit loading baseline](../../Benchmarks/2026-11-29-abo-loader.md)
+The model CLI renders the full-detail ABO sofa to a 768 × 512 sRGB PNG. It uses the shared viewer preflight and budget, GLTFKit2 scene and meshopt decoding, and the existing accessor conversion functions. The standalone Metal renderer owns texture conversion, indexed drawing, depth testing and metallic/roughness shading. The RealityKit mode runs the application's shared loader and renders offscreen with the same camera and two light directions. [M2 Max measurements](../../Benchmarks/2026-11-29-m2-max-sofa.md)
 
-The [loader and renderer handoff](HANDOFF.md) covers the verified MacBook checkout, offline dependencies, first fixture, texture-format compatibility and first-frame acceptance criteria.
+Build the pinned GLTFKit2 framework first using the [handoff](HANDOFF.md). Xcode 27 requires an override for the fork's deployment target. For the offline checkout, run from the repository root:
+
+```sh
+mkdir -p build
+printf '%s\n' 'MACOSX_DEPLOYMENT_TARGET = 12.0' > build/renderer-vendor.xcconfig
+XCODE_XCCONFIG_FILE="$PWD/build/renderer-vendor.xcconfig" make vendor GLTFKIT2_LOCAL="$PWD/build/gltfkit2-source"
+cmake -S Experiments/NoGraphicsRenderer -B build/nographics-renderer \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DFETCHCONTENT_SOURCE_DIR_NOGRAPHICSAPI="$PWD/build/nographics-source"
+cmake --build build/nographics-renderer --target glb-model-frame --parallel
+
+frame=build/nographics-renderer/bin/glb-model-frame
+sofa="$HOME/Downloads/_Furniture_abo_glb/objects_ktx2/B07QFP4T8V/B07QFP4T8V.glb"
+mkdir -p build/sofa-frames
+"$frame" etc-hybrid "$sofa" build/sofa-frames/sofa.png
+python3 Experiments/NoGraphicsRenderer/profile_frames.py "$frame" "$sofa" build/sofa-frames --rounds 24
+```
+
+| Mode | ETC1S RGB maps | UASTC map |
+| --- | --- | --- |
+| `astc` | CPU to ASTC 4×4 | CPU to ASTC 4×4 |
+| `hybrid` | CPU to ASTC 4×4 | Metal compute to ASTC 4×4 |
+| `etc-astc` | CPU to ETC2 RGB | CPU to ASTC 4×4 |
+| `etc-hybrid` | CPU to ETC2 RGB | Metal compute to ASTC 4×4 |
+| `rgba8` | CPU to RGBA8 | CPU to RGBA8 |
+| `realitykit` | GLTFKit2 device policy | GLTFKit2 device policy |
+
+For `KHR_texture_basisu`, libktx loads the encoded image and inflates Zstd where applicable. ETC1-compatible RGB blocks can be sampled by an ETC2 RGB Metal texture. The model target applies a small [format patch](etc2-metal.patch) to its build copy of the pinned Metal backend. Alpha-bearing inputs use ASTC in the compressed modes. The GPU path stages inflated UASTC blocks, converts them in place, and copies the resulting ASTC blocks into a sampled texture. The shader samples base color as sRGB, reads roughness and metallic from the linear green and blue channels, and reconstructs the normal-map basis from position and UV derivatives.
+
+The CLI expects the sofa's feature set, including one static indexed triangle primitive, UV set zero, repeat addressing and three embedded texture maps. Append `base`, `packed` or `normal` after the output path for diagnostic views. The normal view visualizes the final world-space normal. Each NoGraphicsAPI run checks the uploaded bytes of every mip after the timed frame. In compute modes it also transcodes the UASTC input independently with libktx and compares those reference bytes to the GPU texture readback.
