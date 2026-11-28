@@ -40,3 +40,4 @@
 "Invalid triangle indices" = "Invalid triangle indices";
 "Incomplete triangle" = "Incomplete triangle";
 "Animated joints must have names" = "Animated joints must have names";
+"Invalid meshopt buffer" = "Invalid meshopt buffer";

@@ -40,3 +40,4 @@
 "Invalid triangle indices" = "三角形のインデックスが無効です";
 "Incomplete triangle" = "三角形を構成する頂点が足りません";
 "Animated joints must have names" = "アニメーションするジョイントに名前がありません";
+"Invalid meshopt buffer" = "meshopt 圧縮バッファが無効です";

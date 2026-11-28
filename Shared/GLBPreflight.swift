@@ -82,9 +82,28 @@ enum GLBPreflight {
         let samplers = try objects("samplers"), materials = try objects("materials")
         try reference(document["scene"], count: scenes.count, "scene")
 
-        var bufferBytes: [Data] = []
+        let meshopt = "EXT_meshopt_compression"
+        let requiresMeshopt = (document["extensionsRequired"] as? [String])?.contains(meshopt) == true
+        var bufferBytes: [Data?] = []
+        // GLTFKit2 allocates the declared destinations when expanding compressed views.
+        var remainingDecodeBytes = 512 * 1024 * 1024
         for (index, buffer) in buffers.enumerated() {
             let declared = try integer(buffer["byteLength"], "buffers.byteLength")
+            if index > 0, buffer["uri"] == nil, requiresMeshopt {
+                let ext = (buffer["extensions"] as? [String: Any])?[meshopt] as? [String: Any]
+                if let flag = ext?["fallback"] {
+                    guard let value = flag as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else {
+                        throw fail("Invalid meshopt buffer")
+                    }
+                    if value.boolValue {
+                        guard declared <= remainingDecodeBytes else { throw fail("Invalid meshopt buffer") }
+                        remainingDecodeBytes -= declared
+                    }
+                }
+                guard declared > 0 else { throw fail("Invalid meshopt buffer") }
+                bufferBytes.append(nil)
+                continue
+            }
             let bytes: Data
             if let uri = buffer["uri"] as? String {
                 if uri.hasPrefix("data:"), let comma = uri.firstIndex(of: ","),
@@ -114,6 +133,44 @@ enum GLBPreflight {
             guard length > 0, start <= available, length <= available - start,
                   stride == 0 || (stride >= 4 && stride <= 252 && stride % 4 == 0) else {
                 throw fail("Buffer view exceeds its buffer or has an invalid stride")
+            }
+            if let compression = (view["extensions"] as? [String: Any])?[meshopt] {
+                guard let ext = compression as? [String: Any] else { throw fail("Invalid meshopt buffer") }
+                let source = try integer(ext["buffer"], "meshopt.buffer")
+                let offset = try integer(ext["byteOffset"], "meshopt.byteOffset", default: 0)
+                let compressedLength = try integer(ext["byteLength"], "meshopt.byteLength")
+                let step = try integer(ext["byteStride"], "meshopt.byteStride")
+                let count = try integer(ext["count"], "meshopt.count")
+                guard source < buffers.count, bufferBytes[source] != nil else { throw fail("Invalid meshopt buffer") }
+                let sourceLength = try integer(buffers[source]["byteLength"], "buffers.byteLength")
+                guard offset <= sourceLength, compressedLength > 0, compressedLength <= sourceLength - offset,
+                      step > 0, count == length / step, length % step == 0, stride == 0 || stride == step else {
+                    throw fail("Invalid meshopt buffer")
+                }
+                let bufferExtension = (buffers[buffer]["extensions"] as? [String: Any])?[meshopt] as? [String: Any]
+                // The native reader shares marked virtual destinations. All other
+                // compressed views receive their own decoded allocation.
+                if bufferBytes[buffer] != nil || bufferExtension?["fallback"] as? Bool != true {
+                    guard length <= remainingDecodeBytes else { throw fail("Invalid meshopt buffer") }
+                    remainingDecodeBytes -= length
+                }
+                guard ext["filter"] == nil || ext["filter"] is String else { throw fail("Invalid meshopt buffer") }
+                let filter = ext["filter"] as? String ?? "NONE"
+                switch ext["mode"] as? String {
+                case "ATTRIBUTES":
+                    guard step <= 256, step % 4 == 0 else { throw fail("Invalid meshopt buffer") }
+                    switch filter {
+                    case "NONE", "EXPONENTIAL": break
+                    case "OCTAHEDRAL" where step == 4 || step == 8: break
+                    case "QUATERNION" where step == 8: break
+                    default: throw fail("Invalid meshopt buffer")
+                    }
+                case "TRIANGLES" where count % 3 == 0, "INDICES":
+                    guard filter == "NONE", step == 2 || step == 4 else { throw fail("Invalid meshopt buffer") }
+                default: throw fail("Invalid meshopt buffer")
+                }
+            } else if bufferBytes[buffer] == nil {
+                throw fail("Invalid meshopt buffer")
             }
         }
         let componentSizes = [5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4]
@@ -149,7 +206,9 @@ enum GLBPreflight {
             }
             if component == 5126 {
                 let buffer = try integer(view["buffer"], "bufferViews.buffer")
-                let bytes = bufferBytes[buffer]
+                // Compressed floats are checked on the decoded view after GLTFKit2 loads it.
+                if (view["extensions"] as? [String: Any])?[meshopt] != nil { continue }
+                guard let bytes = bufferBytes[buffer] else { throw fail("Invalid meshopt buffer") }
                 try bytes.withUnsafeBytes { raw in
                     for element in 0..<count {
                         if element.isMultiple(of: 4096) { try Task.checkCancellation() }

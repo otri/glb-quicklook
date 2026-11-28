@@ -101,26 +101,33 @@ func packedFloatArray(for accessor: GLTFAccessor) -> [Float]? {
     return values
 }
 
+// Preserve the strided float fast path. For quantized mesh attributes, use
+// GLTFKit2's glTF normalization rules after unpacking interleaved components.
+private func floatVectorStorage(_ accessor: GLTFAccessor) -> (Data, Int, Int)? {
+    guard accessorIsInBounds(accessor), let view = accessor.bufferView, let data = view.buffer.data else { return nil }
+    if accessor.componentType == .float {
+        return (data, view.offset + accessor.offset, view.stride == 0 ? packedStride(for: accessor) : view.stride)
+    }
+    guard [.byte, .unsignedByte, .short, .unsignedShort].contains(accessor.componentType), accessor.sparse == nil else { return nil }
+    let packed = GLTFPackedDataForAccessor(accessor)
+    guard packed.count == accessor.count * packedStride(for: accessor) else { return nil }
+    let floats = GLTFTransformPackedDataToFloat(packed, accessor)
+    let stride = accessor.dimension.rawValue * MemoryLayout<Float>.size
+    guard floats.count / stride == accessor.count, floats.count % stride == 0 else { return nil }
+    return (floats, 0, stride)
+}
+
 func packedFloat2Array(for accessor: GLTFAccessor, flipVertically: Bool = false) -> [SIMD2<Float>]? {
     if accessor.dimension != .vector2 {
         return nil
     }
-    if accessor.componentType != .float {
-        print("[GLTFKit2] Unsupported vector component type for conversion to packed float2 array: \(accessor.componentType). Please file an issue if you see this message.")
-        return nil
-    }
-
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data, accessorIsInBounds(accessor) else { return nil }
-
+    guard let (bufferData, offset, elementStride) = floatVectorStorage(accessor) else { return nil }
     let vertexCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let elementStride = (bufferView.stride != 0) ? bufferView.stride : packedStride(for: accessor)
     let vectors = [SIMD2<Float>](unsafeUninitializedCapacity: vertexCount) { buffer, initializedCount in
         bufferData.withUnsafeBytes { rawPtr in
             guard let basePtr = rawPtr.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
             for v in 0..<vertexCount {
-                let elementPtr = basePtr.advanced(by: elementStride * v).bindMemory(to: Float.self, capacity: 3)
+                let elementPtr = basePtr.advanced(by: elementStride * v).bindMemory(to: Float.self, capacity: 2)
                 buffer[v] = SIMD2(elementPtr[0], flipVertically ? 1 - elementPtr[1] : elementPtr[1])
             }
             initializedCount = vertexCount
@@ -133,17 +140,8 @@ func packedFloat3Array(for accessor: GLTFAccessor) -> [SIMD3<Float>]? {
     if (accessor.dimension != .vector3 && accessor.dimension != .vector4) {
         return nil
     }
-    if accessor.componentType != .float {
-        print("[GLTFKit2] Unsupported component type for conversion to packed float3 array: \(accessor.componentType). Please file an issue if you see this message.")
-        return nil
-    }
-
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data, accessorIsInBounds(accessor) else { return nil }
-
+    guard let (bufferData, offset, elementStride) = floatVectorStorage(accessor) else { return nil }
     let vertexCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let elementStride = (bufferView.stride != 0) ? bufferView.stride : packedStride(for: accessor)
     let vectors = [SIMD3<Float>](unsafeUninitializedCapacity: vertexCount) { buffer, initializedCount in
         bufferData.withUnsafeBytes { rawPtr in
             guard let basePtr = rawPtr.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
@@ -187,17 +185,8 @@ func packedFloat4Array(for accessor: GLTFAccessor) -> [SIMD4<Float>]? {
     if accessor.dimension != .vector4 {
         return nil
     }
-    if accessor.componentType != .float {
-        print("[GLTFKit2] Unsupported component type for conversion to packed float4 array: \(accessor.componentType). Please file an issue if you see this message.")
-        return nil
-    }
-
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data, accessorIsInBounds(accessor) else { return nil }
-
+    guard let (bufferData, offset, elementStride) = floatVectorStorage(accessor) else { return nil }
     let vertexCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let elementStride = (bufferView.stride != 0) ? bufferView.stride : packedStride(for: accessor)
     let vectors = [SIMD4<Float>](unsafeUninitializedCapacity: vertexCount) { buffer, initializedCount in
         bufferData.withUnsafeBytes { rawPtr in
             guard let basePtr = rawPtr.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
@@ -608,6 +597,19 @@ public class ViewerGLTFRealityKitLoader {
         try GLBPreflight.validate(url: url)
         progress?(.parsing)
         let asset = try GLTFAsset(url: url)
+        for accessor in asset.accessors where accessor.componentType == .float && accessor.bufferView?.meshoptCompression != nil {
+            guard accessorIsInBounds(accessor) else { throw ViewerModelError.invalidModel("Invalid meshopt buffer") }
+            let packed = GLTFPackedDataForAccessor(accessor)
+            guard packed.count == accessor.count * packedStride(for: accessor) else {
+                throw ViewerModelError.invalidModel("Invalid meshopt buffer")
+            }
+            try packed.withUnsafeBytes { raw in
+                for (index, value) in raw.bindMemory(to: Float.self).enumerated() {
+                    if index.isMultiple(of: 4096) { try Task.checkCancellation() }
+                    guard value.isFinite else { throw ViewerModelError.invalidModel("Nonfinite accessor data") }
+                }
+            }
+        }
         try Task.checkCancellation()
         if let scene = asset.defaultScene {
             return try await MainActor.run {
