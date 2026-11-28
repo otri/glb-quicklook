@@ -7,7 +7,7 @@ Native implementation with RealityKit + GLTFKit2 — no WebView, no auto-rotatio
 
 - Drag to orbit. Right-drag, Shift-drag, or Command-drag to pan.
 - On a trackpad, slide two fingers to pan and pinch to dolly closer or farther away. On a Magic Mouse, scroll to zoom or hold Command while scrolling to pan.
-- Toggle dark ⇄ light background with the button in the top-right corner. Finder remembers your choice for future previews.
+- Choose **Follow System**, **Light Mode**, or **Dark Mode** from the circle in the upper-right corner of any preview or from **View → Preview Background** in the app. The app and Finder share the choice across open previews and remember it for the next model.
 - Broken files fall back to the standard Quick Look file info view
 - Opening a .glb with the app (Finder's "Open With" / Cmd+O) shows it in a standalone viewer window
   - To make it the default app for double-click: select a .glb in Finder → "Get Info" → "Open with:" → choose GLBQuickLook → "Change All…"
