@@ -45,3 +45,12 @@
 "Incomplete triangle" = "Incomplete triangle";
 "Animated joints must have names" = "Animated joints must have names";
 "Invalid meshopt buffer" = "Invalid meshopt buffer";
+"Checking model…" = "Checking model…";
+"Reading model…" = "Reading model…";
+"Building scene…" = "Building scene…";
+"Building scene… (%lld of %lld nodes)" = "Building scene… (%lld of %lld nodes)";
+"Preparing preview…" = "Preparing preview…";
+"Cancel" = "Cancel";
+"Loading cancelled." = "Loading cancelled.";
+"There isn’t enough available memory to load this model." = "There isn’t enough available memory to load this model.";
+"There isn’t enough available graphics memory to load this model." = "There isn’t enough available graphics memory to load this model.";

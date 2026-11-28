@@ -10,8 +10,9 @@ class PreviewViewController: NSViewController, QLPreviewingController {
     private static let logger = Logger(subsystem: "jp.trapple.GLBQuickLook", category: "preview")
 
     // Internal seam for deterministic request ordering in lifecycle tests.
-    var entityLoader: @MainActor (URL) async throws -> Entity = loadViewerEntity
-    private var pendingLoad: Task<Entity, Error>?
+    var entityLoader: PreviewEntityLoader = loadViewerEntity
+    private var pendingLoad: ModelLoadSession?
+    private var loadingView: NSView?
     private var requestID: UUID?
     private var hostingView: NSHostingView<ModelPreviewView>?
 
@@ -22,6 +23,8 @@ class PreviewViewController: NSViewController, QLPreviewingController {
             hostingView.removeFromSuperview()
         }
         hostingView = nil
+        loadingView?.removeFromSuperview()
+        loadingView = nil
     }
 
     override func viewDidDisappear() {
@@ -43,30 +46,35 @@ class PreviewViewController: NSViewController, QLPreviewingController {
         let request = UUID()
         requestID = request
         clearPreview()
-        // 失敗時はそのまま throw し、Quick Look 標準フォールバックに任せる (Fail Fast)
-        let load = Task { [entityLoader] in
-            try Task.checkCancellation()
-            return try await entityLoader(url)
-        }
+        let load = ModelLoadSession(url: url, loader: entityLoader)
         pendingLoad = load
-        defer {
-            if requestID == request { pendingLoad = nil }
+        // Finder can display the remote view only once preparePreview returns.
+        // Fast failures still use Finder’s normal fallback. Slow loads finish
+        // inside the presented view so their progress and Cancel are interactive.
+        await withTaskCancellationHandler {
+            for await _ in load.presentable {}
+        } onCancel: {
+            Task { @MainActor in load.cancel() }
         }
+        try Task.checkCancellation()
+        guard requestID == request else { throw CancellationError() }
         let entity: Entity
-        do {
-            entity = try await withTaskCancellationHandler {
-                try await load.value
-            } onCancel: {
-                load.cancel()
-            }
-            try Task.checkCancellation()
-            guard requestID == request else { throw CancellationError() }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            guard requestID == request, !Task.isCancelled else { throw CancellationError() }
+        switch load.phase {
+        case .loaded(let result):
+            entity = result
+            pendingLoad = nil
+        case .failed(ViewerModelError.insufficientMemory), .failed(ViewerModelError.insufficientGraphicsMemory), .loading:
+            let host = NSHostingView(rootView: ModelLoadContent(session: load))
+            host.frame = view.bounds
+            host.autoresizingMask = [.width, .height]
+            view.addSubview(host)
+            loadingView = host
+            return
+        case .failed(let error):
+            pendingLoad = nil
             Self.logger.error("GLB load failed for \(url.lastPathComponent, privacy: .public): \(error, privacy: .public)")
             throw error
+        case .cancelled, .waiting: throw CancellationError()
         }
         let hostingView = NSHostingView(
             rootView: ModelPreviewView(modelEntity: entity, transform: ModelTransformController()))
