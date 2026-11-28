@@ -113,3 +113,19 @@ targets:
     dependencies:
       - framework: vendor/GLTFKit2.xcframework
         embed: true
+
+  FuzzProbe:
+    type: tool
+    platform: macOS
+    sources:
+      - Tools/FuzzProbe
+      - Shared
+      - path: ThirdParty/GLTFKit2
+        includes: ["*.swift"]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path"
+    dependencies:
+      - framework: vendor/GLTFKit2.xcframework
+        embed: false

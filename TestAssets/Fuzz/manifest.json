@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "generator": "scripts/generate_fuzz_fixtures.py",
+  "cases": [
+    {
+      "file": "valid_triangle.glb",
+      "target_stage": "control",
+      "expected_outcome": "render",
+      "mutation": "Unmodified indexed triangle.",
+      "bytes": 624,
+      "sha256": "8c358ef4e1c838ec8a95ff6d42aa16f78385b7dc7835597872f0f2cf5062f8a2",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "empty_scene.glb",
+      "target_stage": "framing",
+      "expected_outcome": "empty_or_reject",
+      "mutation": "Valid scene without renderable entities.",
+      "bytes": 72,
+      "sha256": "3522cd64f98b150c43db6174f5fa1ae5ca148bfc802ad33d4d41d0233a478706",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "zero_extent.glb",
+      "target_stage": "framing",
+      "expected_outcome": "finite_or_reject",
+      "mutation": "Triangle extent is 0; guard zero bounds and scale overflow.",
+      "bytes": 624,
+      "sha256": "a830beb9cc674f091076606951895cbae9e1de6f003c19f4bf646e26822d2be4",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "tiny_extent.glb",
+      "target_stage": "framing",
+      "expected_outcome": "finite_or_reject",
+      "mutation": "Triangle extent is 1e-39; guard zero bounds and scale overflow.",
+      "bytes": 664,
+      "sha256": "6b38e133fbca6986b2bd6b4b17532aafcc68e11f05921248c92d0a68cec1e5dc",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "nested_camera.glb",
+      "target_stage": "sanitization",
+      "expected_outcome": "render_without_imported_camera",
+      "mutation": "Add a camera below the mesh node.",
+      "bytes": 732,
+      "sha256": "8557a55fd255bc0d0f4e85c179cad481d64924248c3db61d64b90568ff4fe5d1",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "deep_hierarchy.glb",
+      "target_stage": "traversal",
+      "expected_outcome": "render",
+      "mutation": "Place the triangle below 64 parent nodes; bounded recursion control.",
+      "bytes": 1768,
+      "sha256": "862b29631f7680a5cba4320cb7e24af955961cc8559b54c4dc27da0307fd00ae",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "no_default_scene.glb",
+      "target_stage": "scene_selection",
+      "expected_outcome": "render",
+      "mutation": "Omit the optional default scene; GLTFKit2 selects the first scene.",
+      "bytes": 616,
+      "sha256": "0c89b5cb4261e24f567e020f88cafac43a84ea194dc6122c937d9cbc2b4edace",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "no_scenes.glb",
+      "target_stage": "scene_selection",
+      "expected_outcome": "reject",
+      "mutation": "Omit all scenes; valid glTF storage asset without a scene for this viewer.",
+      "bytes": 588,
+      "sha256": "39a8dbf0260518c6e50ad8229f707acc6e26c83d764f138ea6e47ef67aeda5a0",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "empty_file.glb",
+      "target_stage": "container",
+      "expected_outcome": "reject",
+      "mutation": "Zero-byte input.",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "short_header.glb",
+      "target_stage": "container",
+      "expected_outcome": "reject",
+      "mutation": "Truncate the 12-byte header.",
+      "bytes": 8,
+      "sha256": "dcf563773ad837042cbb81558d2c69438f6bde6c5ffdb162dbfe4751ed357d5f",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "bad_magic.glb",
+      "target_stage": "container",
+      "expected_outcome": "reject",
+      "mutation": "Replace only the container magic.",
+      "bytes": 624,
+      "sha256": "113861c5ae5f58e2a7f04643ca56f25c2a7bc91550ef639e1a172eae22a18f3d",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "unsupported_glb_version.glb",
+      "target_stage": "container",
+      "expected_outcome": "reject",
+      "mutation": "Set GLB container version to 99.",
+      "bytes": 624,
+      "sha256": "518413359cb848c411a83361b49846580c99935beb442b22cde4556bae95857e",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "wrong_total_length.glb",
+      "target_stage": "container",
+      "expected_outcome": "reject",
+      "mutation": "Declare four bytes beyond end of file.",
+      "bytes": 624,
+      "sha256": "4e36349961826c8e083fa6c95856fe745e2772413bb8bc16aef5d06c55a151cb",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "oversized_json_chunk.glb",
+      "target_stage": "container",
+      "expected_outcome": "reject",
+      "mutation": "Declare a near-4-GiB JSON chunk in a small file; reject before allocating.",
+      "bytes": 624,
+      "sha256": "7a9edf3d961277844cfffb76d1fc714dc70c442183ed4102608f65b7d2bab370",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "invalid_json.glb",
+      "target_stage": "json",
+      "expected_outcome": "reject",
+      "mutation": "Valid container around incomplete JSON.",
+      "bytes": 32,
+      "sha256": "e45b540583117e0f525d1d430965ff5778b177d577c8d65392edb071ac437504",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "bin_before_json.glb",
+      "target_stage": "container",
+      "expected_outcome": "reject",
+      "mutation": "Reverse the two well-formed chunks.",
+      "bytes": 692,
+      "sha256": "06f4abfbf0ae322bb661e07a138d9ed1357478a2c7a69812f5cc855faef2a876",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "short_binary_buffer.glb",
+      "target_stage": "buffer",
+      "expected_outcome": "reject",
+      "mutation": "Remove index bytes while preserving the declared buffer size.",
+      "bytes": 616,
+      "sha256": "b11122d396f91558c1fbaaa71924d8713c009cd454802488072c852862f49e9f",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "buffer_view_outside_buffer.glb",
+      "target_stage": "buffer",
+      "expected_outcome": "reject",
+      "mutation": "Position buffer view starts beyond the declared buffer.",
+      "bytes": 624,
+      "sha256": "c0655e1910e2688855d869e00b9000b6e7701dbae33b5f147b65ecf67673cd95",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "accessor_overrun.glb",
+      "target_stage": "accessor",
+      "expected_outcome": "reject",
+      "mutation": "Request four vertices from a three-vertex buffer view.",
+      "bytes": 624,
+      "sha256": "5cafca7dbd2a699270b20dee2a6df5b4363fbbff1c9c7c75dec188fdc264cea2",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "excessive_accessor_count.glb",
+      "target_stage": "accessor",
+      "expected_outcome": "reject",
+      "mutation": "Huge declared count with tiny data; reject before allocation or iteration.",
+      "bytes": 632,
+      "sha256": "814c368e05d50627df1bc8ba96d4aac67d7ba0dc0557496ed7c9f083548d5dd7",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "invalid_node_reference.glb",
+      "target_stage": "references",
+      "expected_outcome": "reject",
+      "mutation": "Scene references a nonexistent node.",
+      "bytes": 628,
+      "sha256": "11717aa7878d6db3620c9495700c428f2227880df815a7b9bdb9378935e2b9c3",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "node_cycle.glb",
+      "target_stage": "traversal",
+      "expected_outcome": "reject",
+      "mutation": "A node references itself; exercise cycle detection before recursion.",
+      "bytes": 640,
+      "sha256": "f66391d674147ccf911e02a6eea32d29232d0a4da5a3f857f24fd75ab0a1036b",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "out_of_range_mesh_index.glb",
+      "target_stage": "mesh_conversion",
+      "expected_outcome": "reject",
+      "mutation": "Index 3 addresses a fourth vertex when only three exist; conversion crash candidate.",
+      "bytes": 624,
+      "sha256": "2c28d1c0a4586dad781ad06575e1b1aec461e0e4d97fd285db7a74b26f2bbc00",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "incomplete_triangle.glb",
+      "target_stage": "mesh_conversion",
+      "expected_outcome": "reject",
+      "mutation": "Two indices in TRIANGLES mode; buffer ranges remain consistent.",
+      "bytes": 620,
+      "sha256": "dd2a6a1312b055af6a48044e345c0725993d25b079d9f9c17bd8e450fd13ffa9",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "nan_vertex_position.glb",
+      "target_stage": "geometry",
+      "expected_outcome": "reject",
+      "mutation": "Replace one binary position component with NaN; JSON remains finite.",
+      "bytes": 624,
+      "sha256": "d6066441bdfed2b22a543a2cbd49ca01c8490897efae8801b4e1b8e0fd38ad5c",
+      "runtime_status": "not_run"
+    },
+    {
+      "file": "corrupt_embedded_texture.glb",
+      "target_stage": "image_decode",
+      "expected_outcome": "reject_or_omit_texture",
+      "mutation": "Valid texture references and UVs around four invalid PNG bytes.",
+      "bytes": 996,
+      "sha256": "5e08312e485f939b2f10b00c1d17bdf520beb495425305c709b32cc24e32244c",
+      "runtime_status": "not_run"
+    }
+  ]
+}

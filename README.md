@@ -33,9 +33,14 @@ Still nothing? Check the registration with `pluginkit -m | grep GLBQuickLook`.
 
 ```bash
 make fixtures  # download sample .glb files (Khronos samples) into fixtures/
+make fuzz-fixtures-check  # verify the checked-in targeted malformed/boundary GLBs
 make test      # unit tests
 make ql        # open a preview directly via qlmanage -p fixtures/Box.glb
 ```
+
+The [targeted fuzz corpus](TestAssets/Fuzz/README.md) includes intentional parser,
+mesh, texture, and framing cases plus valid recovery controls. Regenerate it with
+`make fuzz-fixtures`; run the isolated loader and recovery checks with `make fuzz-test`.
 
 ## License
 

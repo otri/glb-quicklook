@@ -6,7 +6,7 @@ GLTFKIT2_VERSION := 0.5.15
 GLTFKIT2_URL := https://github.com/warrenm/GLTFKit2/releases/download/$(GLTFKIT2_VERSION)/GLTFKit2.xcframework.zip
 GLTFKIT2_SHA256 := 9d0c338282acce4986494aa02a5f1495278f56c60d43f31453fefea6875b4928
 
-.PHONY: gen build install test ql reset fixtures vendor release release-check
+.PHONY: gen build install test ql reset fixtures fuzz-fixtures fuzz-fixtures-check fuzz-test vendor release release-check
 
 vendor/GLTFKit2.xcframework:
 	mkdir -p vendor
@@ -48,6 +48,17 @@ release:
 
 release-check:
 	bash scripts/release.sh check
+
+fuzz-fixtures:
+	python3 scripts/generate_fuzz_fixtures.py
+
+fuzz-fixtures-check:
+	python3 scripts/generate_fuzz_fixtures.py --check
+
+fuzz-test: gen fuzz-fixtures-check
+	xcodebuild -project $(APP).xcodeproj -target FuzzProbe -configuration Debug \
+		SYMROOT=$(CURDIR)/$(DERIVED)/Build/Products build
+	python3 scripts/run_fuzz_fixtures.py
 
 fixtures:
 	mkdir -p fixtures
