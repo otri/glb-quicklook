@@ -3,6 +3,35 @@ import XCTest
 
 final class WindowLifecycleTests: XCTestCase {
     @MainActor
+    func testFinderOpenUsesLaunchWindowThenOpensAdditionalFiles() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        let first = URL(fileURLWithPath: "/a.glb")
+        let second = URL(fileURLWithPath: "/b.glb")
+        delegate.application(app, open: [first, second])
+        XCTAssertEqual(delegate.mainDocument.url, first)
+        XCTAssertEqual(delegate.viewerWindows.map(\.title), [second.lastPathComponent])
+        delegate.viewerWindows.forEach { $0.close() }
+    }
+
+    @MainActor
+    func testFinderOpenAfterClosingMainWindowCreatesAViewer() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        delegate.applicationWillFinishLaunching(Notification(name: NSApplication.willFinishLaunchingNotification))
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let main = NSWindow()
+        main.isReleasedWhenClosed = false
+        main.identifier = NSUserInterfaceItemIdentifier(AppDelegate.mainWindowID)
+        main.close()
+        let file = URL(fileURLWithPath: "/c.glb")
+        delegate.application(app, open: [file])
+        XCTAssertNil(delegate.mainDocument.url)
+        XCTAssertEqual(delegate.viewerWindows.map(\.title), [file.lastPathComponent])
+        delegate.viewerWindows.forEach { $0.close() }
+    }
+
+    @MainActor
     func testClosingOneWindowPreservesTheOther() {
         _ = NSApplication.shared
         let delegate = AppDelegate()
