@@ -5,7 +5,8 @@ English | [日本語](README-ja.md)
 A macOS Quick Look extension that previews .glb (glTF Binary) files with the spacebar in Finder.
 Native implementation with RealityKit + GLTFKit2 — no WebView, no auto-rotation.
 
-- Drag to orbit, pinch or two-finger scroll to zoom, right-drag (or Shift+drag) to pan
+- Drag to orbit. Right-drag, Shift-drag, or Command-drag to pan.
+- On a trackpad, slide two fingers to pan and pinch to dolly closer or farther away. On a Magic Mouse, scroll to zoom or hold Command while scrolling to pan.
 - Toggle dark ⇄ light background with the button in the top-right corner. Finder remembers your choice for future previews.
 - Broken files fall back to the standard Quick Look file info view
 - Opening a .glb with the app (Finder's "Open With" / Cmd+O) shows it in a standalone viewer window

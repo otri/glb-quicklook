@@ -5,7 +5,7 @@ import SwiftUI
 /// QL のリモートビュー転送 (ViewBridge) 下でも動く実測ベースの構成 (設計書
 /// 「QL プレビューの入力制約」参照):
 /// - 左ドラッグ: NSPanGestureRecognizer (生イベントはパネルで delta が 0 に潰され、
-///   Finder 欄ではホストに食われる)。Shift 押下でパン、通常は回転
+///   Finder 欄ではホストに食われる)。Shift または Command 押下でパン、通常は回転
 /// - 右ドラッグ: 生イベント + locationInWindow の位置差分 (buttonMask 指定の
 ///   レコグナイザはパネルで一切発火しない)
 /// - スクロール/ピンチ: override (どの面でも潰されず届く)
@@ -23,6 +23,7 @@ final class InteractionView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        allowedTouchTypes = [.indirect]
         addGestureRecognizer(NSPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
     }
 
@@ -34,7 +35,7 @@ final class InteractionView: NSView {
         gesture.setTranslation(.zero, in: self)
         // AppKit 座標は Y 上向きなので下向き正へ反転
         let (dx, dy) = (Float(translation.x), Float(-translation.y))
-        if NSEvent.modifierFlags.contains(.shift) {
+        if !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty {
             onPan?(dx, dy)
         } else {
             onOrbit?(dx, dy)
@@ -60,12 +61,65 @@ final class InteractionView: NSView {
         lastRightDragLocation = nil
     }
 
+    private var trackpadScroll = false
+    private var momentumPans = false
+    private var pinching = false
+    private var touchCenter: CGPoint?
+
     override func scrollWheel(with event: NSEvent) {
-        onZoom?(event.scrollingDeltaY * 0.01)
+        // Two fingers on a trackpad send mayBegin before scrolling. Magic Mouse
+        // starts at began. Both devices can send precise deltas and momentum.
+        if event.phase.contains(.mayBegin) { trackpadScroll = true }
+        defer {
+            if !event.phase.intersection([.ended, .cancelled]).isEmpty { trackpadScroll = false }
+        }
+        let dx = event.scrollingDeltaX
+        let dy = event.scrollingDeltaY
+        guard dx != 0 || dy != 0 else { return }
+        if event.momentumPhase.isEmpty {
+            guard !pinching else { return } // Touch movement supplies pan during a pinch.
+            momentumPans = (trackpadScroll && !event.phase.isEmpty) || touchCenter != nil ||
+                event.modifierFlags.contains(.command)
+        }
+        if momentumPans {
+            onPan?(Float(dx), Float(dy))
+        } else if dy != 0 {
+            onZoom?(dy * 0.01)
+        }
     }
 
     override func magnify(with event: NSEvent) {
+        pinching = !event.phase.intersection([.began, .changed]).isEmpty
         onZoom?(event.magnification)
+    }
+
+    // During magnification AppKit can stop sending scroll deltas. Follow the
+    // midpoint of the two contacts so translating a pinch also pans the model.
+    private func updateTouchCenter(_ event: NSEvent, moved: Bool = false) {
+        let touches = event.touches(matching: .touching, in: self)
+        guard touches.count == 2 else {
+            touchCenter = nil
+            return
+        }
+        var center = CGPoint.zero
+        for touch in touches {
+            let position = touch.normalizedPosition
+            let size = touch.deviceSize
+            center.x += position.x * size.width * 0.5
+            center.y += position.y * size.height * 0.5
+        }
+        if moved, pinching, let previous = touchCenter {
+            onPan?(Float(center.x - previous.x), Float(previous.y - center.y))
+        }
+        touchCenter = center
+    }
+
+    override func touchesBegan(with event: NSEvent) { updateTouchCenter(event) }
+    override func touchesMoved(with event: NSEvent) { updateTouchCenter(event, moved: true) }
+    override func touchesEnded(with event: NSEvent) { updateTouchCenter(event) }
+    override func touchesCancelled(with event: NSEvent) {
+        touchCenter = nil
+        pinching = false
     }
 }
 
