@@ -7,14 +7,17 @@ struct ModelPreviewView: View {
     var backgroundDefaults: UserDefaults? = nil
 
     var body: some View {
-        PreviewAppearance(scene: scene, defaults: backgroundDefaults)
+        PreviewAppearance(scene: scene, defaults: backgroundDefaults, floorShadow: transform.groundShadow)
     }
 
     private var scene: some View {
         RealityView { content in
-            transform.root.addChild(modelEntity)
             content.add(transform.root)
             content.add(transform.camera)
+            content.add(transform.groundShadow.entity)
+            let root = transform.root
+            let model = modelEntity
+            transform.groundShadow.prepare(for: model) { [weak root] in root?.addChild(model) }
         }
         .overlay {
             // QL 内では生マウスイベントが当てにならないため、AppKit ビューを
@@ -30,7 +33,15 @@ private struct PreviewAppearance<Scene: View>: NSViewRepresentable {
     let scene: Scene
     let defaults: UserDefaults?
 
-    func makeNSView(context: Context) -> Surface { Surface(scene: scene, defaults: defaults) }
+    let floorShadow: PreviewGroundShadow
+
+    func makeNSView(context: Context) -> Surface {
+        Surface(scene: scene, defaults: defaults, floorShadow: floorShadow)
+    }
+
+    static func dismantleNSView(_ surface: Surface, coordinator: ()) {
+        surface.floorShadow.cancel()
+    }
 
     func updateNSView(_ surface: Surface, context: Context) {
         surface.host.rootView = scene
@@ -43,9 +54,13 @@ private struct PreviewAppearance<Scene: View>: NSViewRepresentable {
         private let defaults: UserDefaults?
         private var dark: Bool
 
-        init(scene: Scene, defaults: UserDefaults?) {
+        let floorShadow: PreviewGroundShadow
+
+        init(scene: Scene, defaults: UserDefaults?, floorShadow: PreviewGroundShadow) {
+            self.floorShadow = floorShadow
             self.defaults = defaults
             dark = !(defaults?.bool(forKey: Self.lightBackgroundKey) ?? false)
+            floorShadow.setVisible(!dark)
             host = NSHostingView(rootView: scene)
             super.init(frame: .zero)
             wantsLayer = true
@@ -93,6 +108,7 @@ private struct PreviewAppearance<Scene: View>: NSViewRepresentable {
             layer?.backgroundColor = NSColor(srgbRed: gray, green: gray, blue: gray, alpha: 1).cgColor
             button.contentTintColor = dark ? .white : .black
             CATransaction.commit()
+            floorShadow.setVisible(!dark)
         }
     }
 }

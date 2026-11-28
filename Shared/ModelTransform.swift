@@ -5,6 +5,7 @@ import RealityKit
 final class ModelTransformController {
     let root = Entity()
     let camera = PerspectiveCamera()
+    let groundShadow = PreviewGroundShadow()
     private(set) var zoom: Float = 1
     private(set) var yaw: Float = 0
     private(set) var pitch: Float = 0

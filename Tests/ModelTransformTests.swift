@@ -43,4 +43,102 @@ final class ModelTransformTests: XCTestCase {
         XCTAssertEqual(simd_length(center - [0.15, -0.15, -1]), 0, accuracy: 1e-5)
         XCTAssertEqual(model.transformMatrix(relativeTo: nil), original)
     }
+
+    @MainActor
+    func testLightPreviewRevealsModelWithFirstFourSamplesAndFinishesRefinement() async throws {
+        let shadow = PreviewGroundShadow()
+        let model = ModelEntity(mesh: .generateBox(size: 1))
+        func shadowWidth() -> Int? {
+            let material = shadow.entity.model?.materials.first as? UnlitMaterial
+            return material?.color.texture?.resource.width
+        }
+        var readySamples: [Int] = []
+        shadow.setVisible(true)
+        shadow.prepare(for: model) {
+            XCTAssertEqual(shadowWidth(), 16)
+            readySamples.append(shadow.publishedSamples)
+        }
+        XCTAssertTrue(readySamples.isEmpty)
+        let bake = try XCTUnwrap(shadow.bakeTask)
+        await bake.value
+        XCTAssertEqual(readySamples, [4])
+        XCTAssertEqual(shadow.publishedSamples, 256)
+        XCTAssertEqual(shadowWidth(), 256)
+    }
+
+    @MainActor
+    func testProjectedShadowHasRoomForFilteringAtEveryResolution() async throws {
+        let post = ModelEntity(mesh: .generateBox(size: [0.02, 1, 0.02]))
+        let plate = ModelEntity(mesh: .generateBox(size: [0.5, 0.02, 0.45]))
+        plate.position.y = 0.49
+        post.addChild(plate)
+        var widths: [Int] = []
+        try await PreviewGroundShadow.renderShadow(of: post) { image, center, side, _ in
+            let width = image.width
+            widths.append(width)
+            // The elevated plate's farthest +X projection still needs filter support.
+            let farX: Float = 0.25 + 0.95 * (0.5 - center.y)
+            XCTAssertGreaterThan(center.x + side / 2 - farX, side / 16)
+
+            var rgba = [UInt8](repeating: 0, count: width * width * 4)
+            try rgba.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: width,
+                    bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: width))
+            }
+            let alpha = stride(from: 3, to: rgba.count, by: 4).map { rgba[$0] }
+            XCTAssertGreaterThan(alpha.max() ?? 0, 0)
+            XCTAssertTrue((0..<width).allSatisfy { i in
+                alpha[i] == 0 && alpha[(width - 1) * width + i] == 0 &&
+                    alpha[i * width] == 0 && alpha[i * width + width - 1] == 0
+            })
+        }
+        XCTAssertEqual(widths, [16, 64, 128, 256])
+    }
+
+    @MainActor
+    func testDarkSwitchRevealsPendingModelAndReplacementDropsOldSamples() async throws {
+        let shadow = PreviewGroundShadow()
+        let model = ModelEntity(mesh: .generateBox(size: 1))
+        var reveals = 0
+        shadow.setVisible(true)
+        shadow.prepare(for: model) { reveals += 1 }
+        let original = try XCTUnwrap(shadow.bakeTask)
+        shadow.setVisible(false)
+        XCTAssertEqual(reveals, 1)
+        let empty = Entity()
+        shadow.prepare(for: empty) { reveals += 1 }
+        shadow.setVisible(true)
+        await original.value
+        await shadow.bakeTask?.value
+        XCTAssertEqual(reveals, 2)
+        XCTAssertNil(shadow.entity.model)
+    }
+
+    @MainActor
+    func testLightModeBakesOnceAndKeepsShadowFixedDuringInteraction() async throws {
+        let controller = ModelTransformController()
+        let shadow = controller.groundShadow
+        let model = ModelEntity(mesh: .generateBox(size: 1))
+        controller.root.addChild(model)
+        shadow.prepare(for: model)
+        XCTAssertNil(shadow.bakeTask)
+        shadow.setVisible(true)
+        let bake = try XCTUnwrap(shadow.bakeTask)
+        await bake.value
+        let material = try XCTUnwrap(shadow.entity.model?.materials.first as? UnlitMaterial)
+        XCTAssertNotNil(material.color.texture)
+        let position = shadow.entity.position
+        XCTAssertLessThan(position.y, -0.5)
+        controller.applyOrbit(deltaX: 50, deltaY: 20)
+        controller.applyPan(deltaX: -40, deltaY: 80)
+        controller.applyMagnification(delta: 1)
+        shadow.setVisible(false)
+        XCTAssertFalse(shadow.entity.isEnabled)
+        shadow.setVisible(true)
+        XCTAssertTrue(shadow.entity.isEnabled)
+        XCTAssertEqual(shadow.bakeTask, bake)
+        XCTAssertEqual(shadow.entity.position, position)
+    }
 }

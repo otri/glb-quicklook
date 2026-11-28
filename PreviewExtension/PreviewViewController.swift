@@ -17,6 +17,7 @@ class PreviewViewController: NSViewController, QLPreviewingController {
 
     private func clearPreview() {
         if let hostingView {
+            hostingView.rootView.transform.groundShadow.cancel()
             hostingView.rootView.transform.root.children.removeAll()
             hostingView.removeFromSuperview()
         }
