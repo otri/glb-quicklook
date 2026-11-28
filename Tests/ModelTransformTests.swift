@@ -3,6 +3,27 @@ import XCTest
 
 final class ModelTransformTests: XCTestCase {
     @MainActor
+    func testOpeningFitUsesBothViewportAxesAndPreservesUserDollyOnResize() {
+        let controller = ModelTransformController()
+        let size = SIMD3<Float>(1, 0.5, 0.4)
+        let sofa = ModelEntity(mesh: .generateBox(size: size))
+        let tangent = tan(controller.camera.camera.fieldOfViewInDegrees * .pi / 360)
+        for viewport in [CGSize(width: 900, height: 420), CGSize(width: 480, height: 640)] {
+            controller.fit(sofa, in: viewport)
+            let visibleHeight = 2 * (controller.camera.position.z - size.z / 2) * tangent
+            let visibleWidth = visibleHeight * Float(viewport.width / viewport.height)
+            XCTAssertEqual(max(size.x / visibleWidth, size.y / visibleHeight), 0.8, accuracy: 1e-5)
+        }
+        controller.applyMagnification(delta: 0.5)
+        controller.applyOrbit(deltaX: 30, deltaY: 15)
+        let orientation = controller.camera.orientation
+        controller.fit(sofa, in: CGSize(width: 900, height: 420))
+        let landscapeDistance = size.z / 2 + size.y / (2 * 0.8 * tangent)
+        XCTAssertEqual(simd_length(controller.camera.position), landscapeDistance / 1.5, accuracy: 1e-5)
+        XCTAssertEqual(controller.camera.orientation.vector, orientation.vector)
+    }
+
+    @MainActor
     func testZoomChangesCameraDistanceAndClampsAtBothEnds() {
         let controller = ModelTransformController()
         XCTAssertEqual(controller.camera.position.z, 2)

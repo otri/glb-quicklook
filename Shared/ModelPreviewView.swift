@@ -7,7 +7,12 @@ struct ModelPreviewView: View {
     var backgroundDefaults: UserDefaults? = nil
 
     var body: some View {
-        PreviewAppearance(scene: scene, defaults: backgroundDefaults, floorShadow: transform.groundShadow)
+        GeometryReader { viewport in
+            PreviewAppearance(scene: scene, defaults: backgroundDefaults, floorShadow: transform.groundShadow)
+                .onChange(of: viewport.size, initial: true) {
+                    transform.fit(modelEntity, in: viewport.size)
+                }
+        }
     }
 
     private var scene: some View {
