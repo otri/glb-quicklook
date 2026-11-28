@@ -108,7 +108,7 @@ def main():
              else max(512 * 1024 * 1024, 4 * baseline["sampled_peak_rss_bytes"]))
     report = {"date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
               "architecture": platform.machine(), "macos": platform.mac_ver()[0],
-              "framework_version": "0.5.15",
+              "framework_revision": (ROOT / "vendor/otri/current").resolve().name,
               "converter_revision": "e69e354c4f31ea07b7816b8cbe2ddb28e897d073 with local overlay",
               "timeout_seconds": args.timeout, "rss_limit_bytes": limit,
               "baseline": baseline, "cases": []}

@@ -1,12 +1,13 @@
 # GLTFKit2 RealityKit converter source overlay
 
-The app still uses the checksum-pinned GLTFKit2 0.5.15 XCFramework for native asset
-loading. Both targets compile a local copy of its RealityKit converter, named
+The app builds its universal macOS framework from the exact Git commit of
+[otri/GLTFKit2](https://github.com/otri/GLTFKit2) pinned in the Makefile. A sibling GLTFKit2 checkout containing the commit can supply it locally. Both targets compile a local copy of its RealityKit converter, named
 `ViewerGLTFRealityKitLoader`, to propagate conversion failures without changing
 the framework's existing public ABI or publishing a forked binary.
 
 Upstream repository: <https://github.com/warrenm/GLTFKit2>  
-Source revision: `e69e354c4f31ea07b7816b8cbe2ddb28e897d073` (tag `0.5.15`)  
+Converter overlay base revision: `e69e354c4f31ea07b7816b8cbe2ddb28e897d073` (tag `0.5.15`)
+
 License: MIT; see `LICENSE` in this directory.
 
 Original source paths and SHA-256 before local modifications:
@@ -36,7 +37,7 @@ deeper than 128 edges are rejected before recursive conversion. Local and base64
 buffer resources remain supported; remote resources are unsupported.
 
 Build with the normal `make build` command. Xcode compiles the overlay for each
-target's requested architectures and embeds the original framework as before.
+target's requested architectures and embeds the fork’s framework in the host app.
 There is no replacement XCFramework to upload or download. When upgrading the
 framework, fetch these two files from the same pinned revision, verify their
 hashes, reapply/review the changes, and rerun unit tests, isolated fuzz checks,

@@ -25,8 +25,7 @@ schemes:
     test:
       targets: [UnitTests]
 
-# GLTFKit2 は SPM binaryTarget (動的 XCFramework)。SPM 経由だと XcodeGen で
-# 埋め込みを構成できないため、Makefile の vendor ターゲットで直接取得する
+# The Makefile builds a universal macOS framework from the pinned fork revision.
 targets:
   GLBQuickLook:
     type: application
@@ -64,7 +63,7 @@ targets:
         embed: true
       # GLTFKit2 は動的フレームワーク。ホスト側に embed し、appex は dyld の
       # 親アプリ Frameworks 探索パス経由で解決する
-      - framework: vendor/GLTFKit2.xcframework
+      - framework: vendor/otri/current/GLTFKit2.framework
         embed: true
 
   PreviewExtension:
@@ -100,7 +99,7 @@ targets:
             QLSupportedContentTypes: [org.khronos.glb]
             QLSupportsSearchableItems: false
     dependencies:
-      - framework: vendor/GLTFKit2.xcframework
+      - framework: vendor/otri/current/GLTFKit2.framework
         embed: false
 
   UnitTests:
@@ -118,7 +117,7 @@ targets:
       - GLBQuickLook/AppDelegate.swift
       - GLBQuickLook/ViewerHostView.swift
     dependencies:
-      - framework: vendor/GLTFKit2.xcframework
+      - framework: vendor/otri/current/GLTFKit2.framework
         embed: true
 
   FuzzProbe:
@@ -132,7 +131,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path"
+        LD_RUNPATH_SEARCH_PATHS: '$(inherited) "$(PROJECT_DIR)/vendor/otri/current"'
     dependencies:
-      - framework: vendor/GLTFKit2.xcframework
+      - framework: vendor/otri/current/GLTFKit2.framework
         embed: false
