@@ -7,10 +7,21 @@ func framingTransform(
     extents: SIMD3<Float>,
     targetExtent: Float = 1.0
 ) -> (scale: Float, translation: SIMD3<Float>) {
+    guard center.x.isFinite, center.y.isFinite, center.z.isFinite else {
+        return (1.0, .zero)
+    }
+    let fallback: (Float, SIMD3<Float>) = (1.0, -center)
+    guard extents.x.isFinite, extents.y.isFinite, extents.z.isFinite,
+          targetExtent.isFinite, targetExtent > 0 else { return fallback }
     let maxExtent = max(extents.x, max(extents.y, extents.z))
     guard maxExtent > 0, maxExtent.isFinite else {
-        return (1.0, -center)
+        return fallback
     }
     let scale = targetExtent / maxExtent
-    return (scale, -center * scale)
+    let translation = -center * scale
+    guard scale.isFinite, scale > 0,
+          translation.x.isFinite, translation.y.isFinite, translation.z.isFinite else {
+        return fallback
+    }
+    return (scale, translation)
 }

@@ -15,10 +15,6 @@ struct ModelPreviewView: View {
 
     var body: some View {
         RealityView { content in
-            let bounds = modelEntity.visualBounds(relativeTo: nil)
-            let framing = framingTransform(center: bounds.center, extents: bounds.extents)
-            modelEntity.scale = SIMD3<Float>(repeating: framing.scale)
-            modelEntity.position = framing.translation
             transform.root.addChild(modelEntity)
             content.add(transform.root)
             // カメラ操作は自前 (InteractionView + ModelTransformController) なので

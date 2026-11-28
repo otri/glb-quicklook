@@ -30,7 +30,13 @@ targets:
   GLBQuickLook:
     type: application
     platform: macOS
-    sources: [GLBQuickLook, Shared]
+    sources:
+      - GLBQuickLook
+      - Shared
+      - path: ThirdParty/GLTFKit2
+        includes: ["*.swift"]
+      - path: ThirdParty/GLTFKit2/LICENSE
+        buildPhase: resources
     info:
       path: GLBQuickLook/Info.plist
       properties:
@@ -61,7 +67,11 @@ targets:
   PreviewExtension:
     type: app-extension
     platform: macOS
-    sources: [PreviewExtension, Shared]
+    sources:
+      - PreviewExtension
+      - Shared
+      - path: ThirdParty/GLTFKit2
+        includes: ["*.swift"]
     settings:
       base:
         # 親アプリの bundle ID をプレフィックスにしないと ValidateEmbeddedBinary で失敗する
@@ -97,6 +107,9 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
     sources:
       - Tests
-      - path: Shared/EntityFraming.swift
-      - path: Shared/ModelTransform.swift
-      - path: Shared/EntitySanitizer.swift
+      - Shared
+      - path: ThirdParty/GLTFKit2
+        includes: ["*.swift"]
+    dependencies:
+      - framework: vendor/GLTFKit2.xcframework
+        embed: true

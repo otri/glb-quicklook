@@ -1,0 +1,251 @@
+import CoreFoundation
+import Foundation
+
+/// Validate container boundaries and the data consumed by the native converter
+/// before GLTFKit2 constructs or traverses its object graph. This is a focused
+/// safety check, not a complete implementation of the glTF specification.
+enum GLBPreflight {
+    static func validate(url: URL) throws {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        try validate(data: data, baseURL: url)
+    }
+
+    static func validate(data: Data, baseURL: URL) throws {
+        func fail(_ reason: LocalizedStringResource) -> ViewerModelError { .invalidModel(reason) }
+        func word(_ offset: Int) -> Int {
+            Int(data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) })
+        }
+        guard data.count >= 20, word(0) == 0x46546C67, word(4) == 2,
+              word(8) == data.count else { throw fail("Invalid GLB header") }
+        var offset = 12
+        var json: Data?
+        var binary: Data?
+        while offset < data.count {
+            guard data.count - offset >= 8 else { throw fail("Truncated chunk header") }
+            let length = word(offset), kind = word(offset + 4)
+            guard length % 4 == 0, length <= data.count - offset - 8 else {
+                throw fail("Invalid GLB chunk length")
+            }
+            guard offset != 12 || kind == 0x4E4F534A else { throw fail("Missing first JSON chunk") }
+            let payload = (offset + 8)..<(offset + 8 + length)
+            switch kind {
+            case 0x4E4F534A:
+                guard json == nil else { throw fail("Duplicate JSON chunk") }
+                json = data[payload]
+            case 0x004E4942:
+                guard binary == nil, json != nil else { throw fail("Invalid binary chunk order") }
+                binary = data[payload]
+            default: break // glTF permits readers to ignore unknown chunk types.
+            }
+            offset += 8 + length
+        }
+        guard let json, let document = try JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let asset = document["asset"] as? [String: Any], asset["version"] as? String == "2.0" else {
+            throw fail("Invalid glTF JSON")
+        }
+
+        func integer(_ value: Any?, _ context: String, default fallback: Int? = nil) throws -> Int {
+            if value == nil, let fallback { return fallback }
+            guard let number = value as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite, number.doubleValue >= 0,
+                  number.doubleValue < Double(Int.max),
+                  number.doubleValue.rounded(.towardZero) == number.doubleValue else {
+                throw fail("Invalid integer in \(context)")
+            }
+            return number.intValue
+        }
+        func objects(_ key: String) throws -> [[String: Any]] {
+            guard let value = document[key] else { return [] }
+            guard let objects = value as? [[String: Any]] else { throw fail("Invalid \(key)") }
+            return objects
+        }
+        func reference(_ value: Any?, count: Int, _ context: String) throws {
+            guard let value else { return }
+            guard try integer(value, context) < count else { throw fail("Invalid reference in \(context)") }
+        }
+        func references(_ value: Any?, count: Int, _ context: String) throws -> [Int] {
+            guard let value else { return [] }
+            guard let values = value as? [Any] else { throw fail("Invalid references in \(context)") }
+            return try values.map {
+                let index = try integer($0, context)
+                guard index < count else { throw fail("Invalid reference in \(context)") }
+                return index
+            }
+        }
+
+        let buffers = try objects("buffers"), views = try objects("bufferViews")
+        let accessors = try objects("accessors"), nodes = try objects("nodes")
+        let scenes = try objects("scenes"), meshes = try objects("meshes")
+        let cameras = try objects("cameras"), skins = try objects("skins")
+        let images = try objects("images"), textures = try objects("textures")
+        let samplers = try objects("samplers"), materials = try objects("materials")
+        try reference(document["scene"], count: scenes.count, "scene")
+
+        var bufferBytes: [Data] = []
+        for (index, buffer) in buffers.enumerated() {
+            let declared = try integer(buffer["byteLength"], "buffers.byteLength")
+            let bytes: Data
+            if let uri = buffer["uri"] as? String {
+                if uri.hasPrefix("data:"), let comma = uri.firstIndex(of: ","),
+                   uri[..<comma].hasSuffix(";base64"),
+                   let decoded = Data(base64Encoded: String(uri[uri.index(after: comma)...])) {
+                    bytes = decoded
+                } else if let resource = URL(string: uri, relativeTo: baseURL)?.absoluteURL,
+                          resource.isFileURL {
+                    bytes = try Data(contentsOf: resource, options: .mappedIfSafe)
+                } else { throw fail("Unsupported buffer URI") }
+            } else {
+                guard index == 0, let binary, binary.count - declared <= 3 else {
+                    throw fail("Missing or mismatched binary buffer")
+                }
+                bytes = binary
+            }
+            guard declared > 0, declared <= bytes.count else { throw fail("Truncated binary buffer") }
+            bufferBytes.append(bytes)
+        }
+        for view in views {
+            let buffer = try integer(view["buffer"], "bufferViews.buffer")
+            guard buffer < buffers.count else { throw fail("Invalid buffer reference") }
+            let start = try integer(view["byteOffset"], "bufferViews.byteOffset", default: 0)
+            let length = try integer(view["byteLength"], "bufferViews.byteLength")
+            let available = try integer(buffers[buffer]["byteLength"], "buffers.byteLength")
+            let stride = try integer(view["byteStride"], "bufferViews.byteStride", default: 0)
+            guard length > 0, start <= available, length <= available - start,
+                  stride == 0 || (stride >= 4 && stride <= 252 && stride % 4 == 0) else {
+                throw fail("Buffer view exceeds its buffer or has an invalid stride")
+            }
+        }
+        let componentSizes = [5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4]
+        let dimensions = ["SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4,
+                          "MAT2": 4, "MAT3": 9, "MAT4": 16]
+        for accessor in accessors {
+            try Task.checkCancellation()
+            let component = try integer(accessor["componentType"], "accessors.componentType")
+            guard let componentSize = componentSizes[component], let type = accessor["type"] as? String,
+                  let components = dimensions[type] else { throw fail("Invalid accessor type") }
+            let count = try integer(accessor["count"], "accessors.count")
+            guard count > 0 else { throw fail("Empty accessor") }
+            // The source converter reads dense buffer views; do not silently
+            // ignore sparse overrides or let the parser expand unchecked counts.
+            guard accessor["sparse"] == nil else { throw fail("Sparse accessors are not supported by this viewer") }
+            guard let viewValue = accessor["bufferView"] else { continue }
+            let viewIndex = try integer(viewValue, "accessors.bufferView")
+            guard viewIndex < views.count else { throw fail("Invalid accessor buffer view") }
+            let view = views[viewIndex]
+            let length = try integer(view["byteLength"], "bufferViews.byteLength")
+            let start = try integer(accessor["byteOffset"], "accessors.byteOffset", default: 0)
+            var elementSize = components * componentSize
+            if type == "MAT2" || type == "MAT3" {
+                let columns = type == "MAT2" ? 2 : 3
+                elementSize = ((columns * componentSize + 3) / 4 * 4) * columns
+            }
+            let stride = try integer(view["byteStride"], "bufferViews.byteStride", default: elementSize)
+            let viewOffset = try integer(view["byteOffset"], "bufferViews.byteOffset", default: 0)
+            guard start <= length, elementSize <= length - start, stride >= elementSize,
+                  (count - 1) <= (length - start - elementSize) / stride,
+                  start % componentSize == 0, viewOffset % componentSize == 0 else {
+                throw fail("Accessor exceeds its buffer view or has invalid alignment")
+            }
+            if component == 5126 {
+                let buffer = try integer(view["buffer"], "bufferViews.buffer")
+                let bytes = bufferBytes[buffer]
+                try bytes.withUnsafeBytes { raw in
+                    for element in 0..<count {
+                        if element.isMultiple(of: 4096) { try Task.checkCancellation() }
+                        for channel in 0..<components {
+                            let bits = raw.loadUnaligned(fromByteOffset: viewOffset + start + element * stride + channel * 4, as: UInt32.self)
+                            guard Float(bitPattern: UInt32(littleEndian: bits)).isFinite else {
+                                throw fail("Nonfinite accessor data")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var children: [[Int]] = []
+        var parentCount = Array(repeating: 0, count: nodes.count)
+        for node in nodes {
+            let indices = try references(node["children"], count: nodes.count, "nodes.children")
+            children.append(indices)
+            for child in indices {
+                parentCount[child] += 1
+                guard parentCount[child] <= 1 else { throw fail("Node has multiple parents") }
+            }
+            try reference(node["mesh"], count: meshes.count, "nodes.mesh")
+            try reference(node["camera"], count: cameras.count, "nodes.camera")
+            try reference(node["skin"], count: skins.count, "nodes.skin")
+            for (key, size) in [("matrix", 16), ("translation", 3), ("rotation", 4), ("scale", 3)] {
+                if let value = node[key] {
+                    guard let numbers = value as? [NSNumber], numbers.count == size,
+                          numbers.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && Float($0.doubleValue).isFinite }) else {
+                        throw fail("Invalid node transform")
+                    }
+                }
+            }
+        }
+        // Iterative traversal rejects cycles before recursive native conversion.
+        var visited = 0
+        var stack = nodes.indices.filter { parentCount[$0] == 0 }.map { ($0, 0) }
+        while let (node, depth) = stack.popLast() {
+            guard depth <= 128 else { throw fail("Node hierarchy exceeds 128 levels") }
+            visited += 1
+            for child in children[node] { stack.append((child, depth + 1)) }
+        }
+        guard visited == nodes.count else { throw fail("Cyclic node hierarchy") }
+        for scene in scenes {
+            let roots = try references(scene["nodes"], count: nodes.count, "scenes.nodes")
+            guard roots.allSatisfy({ parentCount[$0] == 0 }) else { throw fail("Scene contains a non-root node") }
+        }
+        for mesh in meshes {
+            guard let primitives = mesh["primitives"] as? [[String: Any]] else { throw fail("Invalid mesh primitives") }
+            for primitive in primitives {
+                guard let attributes = primitive["attributes"] as? [String: Any] else { throw fail("Invalid mesh attributes") }
+                for value in attributes.values { try reference(value, count: accessors.count, "primitives.attributes") }
+                try reference(primitive["indices"], count: accessors.count, "primitives.indices")
+                try reference(primitive["material"], count: materials.count, "primitives.material")
+                if let indices = primitive["indices"] {
+                    let accessor = accessors[try integer(indices, "indices")]
+                    guard accessor["type"] as? String == "SCALAR",
+                          [5121, 5123, 5125].contains(try integer(accessor["componentType"], "accessors.componentType")) else {
+                        throw fail("Invalid index accessor type")
+                    }
+                }
+            }
+        }
+        for image in images { try reference(image["bufferView"], count: views.count, "images.bufferView") }
+        for texture in textures {
+            try reference(texture["source"], count: images.count, "textures.source")
+            try reference(texture["sampler"], count: samplers.count, "textures.sampler")
+        }
+        for material in materials {
+            var textureInfos = [material["normalTexture"], material["occlusionTexture"], material["emissiveTexture"]]
+            if let pbr = material["pbrMetallicRoughness"] as? [String: Any] {
+                textureInfos += [pbr["baseColorTexture"], pbr["metallicRoughnessTexture"]]
+            }
+            for info in textureInfos.compactMap({ $0 as? [String: Any] }) {
+                try reference(info["index"], count: textures.count, "textureInfo.index")
+            }
+        }
+        for skin in skins {
+            _ = try references(skin["joints"], count: nodes.count, "skins.joints")
+            try reference(skin["skeleton"], count: nodes.count, "skins.skeleton")
+            try reference(skin["inverseBindMatrices"], count: accessors.count, "skins.inverseBindMatrices")
+        }
+        for animation in try objects("animations") {
+            guard let animationSamplers = animation["samplers"] as? [[String: Any]],
+                  let channels = animation["channels"] as? [[String: Any]] else { throw fail("Invalid animation") }
+            for sampler in animationSamplers {
+                try reference(sampler["input"], count: accessors.count, "animations.samplers.input")
+                try reference(sampler["output"], count: accessors.count, "animations.samplers.output")
+            }
+            for channel in channels {
+                try reference(channel["sampler"], count: animationSamplers.count, "animations.channels.sampler")
+                if let target = channel["target"] as? [String: Any] {
+                    try reference(target["node"], count: nodes.count, "animations.channels.target.node")
+                }
+            }
+        }
+    }
+}

@@ -23,4 +23,27 @@ final class EntityFramingTests: XCTestCase {
         XCTAssertEqual(t.scale, 1.0)
         XCTAssertEqual(t.translation, SIMD3<Float>(-1, -1, -1))
     }
+
+    func testTinyExtentDoesNotOverflowScale() {
+        let t = framingTransform(center: .zero, extents: SIMD3<Float>(1e-39, 1e-39, 0))
+        XCTAssertTrue(t.scale.isFinite)
+        XCTAssertEqual(t.translation, .zero)
+    }
+
+    func testNonfiniteBoundsProduceFiniteFallback() {
+        for center in [SIMD3<Float>(.nan, 0, 0), SIMD3<Float>(.infinity, 0, 0)] {
+            let t = framingTransform(center: center, extents: .zero)
+            XCTAssertEqual(t.scale, 1)
+            XCTAssertEqual(t.translation, .zero)
+        }
+        let t = framingTransform(center: SIMD3<Float>(1, 2, 3), extents: SIMD3<Float>(1, .nan, 1))
+        XCTAssertEqual(t.translation, SIMD3<Float>(-1, -2, -3))
+    }
+
+    func testTranslationOverflowUsesFiniteFallback() {
+        let t = framingTransform(center: SIMD3<Float>(repeating: .greatestFiniteMagnitude),
+                                 extents: SIMD3<Float>(repeating: 0.25))
+        XCTAssertEqual(t.scale, 1)
+        XCTAssertTrue(t.translation.x.isFinite)
+    }
 }

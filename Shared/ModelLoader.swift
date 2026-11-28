@@ -6,8 +6,36 @@ import GLTFKit2
 /// 失敗時はそのまま throw する (Fail Fast)。
 @MainActor
 func loadViewerEntity(from url: URL) async throws -> Entity {
-    let entity = try await GLTFRealityKitLoader.load(from: url)
+    try await loadViewerEntity(from: url, progress: nil)
+}
+
+enum ModelLoadStage: String {
+    case preflight, parsing, conversion, sanitization, framing, finished
+}
+
+@MainActor
+func loadViewerEntity(from url: URL, progress: (@Sendable (ModelLoadStage) -> Void)?) async throws -> Entity {
+    let entity = try await ViewerGLTFRealityKitLoader.load(from: url, progress: progress)
+    try Task.checkCancellation()
     // glTF 内蔵カメラはズームを打ち消すため除去 (カメラはビュー側で制御する)
+    progress?(.sanitization)
     removeCameras(from: entity)
+    progress?(.framing)
+    let bounds = entity.visualBounds(relativeTo: nil)
+    let framing = framingTransform(center: bounds.center, extents: bounds.extents)
+    entity.scale = SIMD3<Float>(repeating: framing.scale)
+    entity.position = framing.translation
+    progress?(.finished)
     return entity
+}
+
+enum ViewerModelError: LocalizedError {
+    case invalidModel(LocalizedStringResource)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidModel(let reason):
+            return String(localized: "Unable to preview this model: \(String(localized: reason)).")
+        }
+    }
 }
