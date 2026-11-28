@@ -30,7 +30,14 @@ targets:
   GLBQuickLook:
     type: application
     platform: macOS
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_OPTIMIZATION: space
     sources:
+      - path: Artwork/AppIcon.icon
+        type: file
+        buildPhase: resources
       - GLBQuickLook
       - Localization
       - Shared
@@ -44,7 +51,6 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDisplayName: GLB Quick Look
-        CFBundleIconFile: AppIcon.icns
         NSPrincipalClass: NSApplication
         NSMainStoryboardFile: ""
         CFBundleDocumentTypes:
