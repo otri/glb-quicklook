@@ -36,6 +36,7 @@ Still nothing? Check the registration with `pluginkit -m | grep GLBQuickLook`.
 make fixtures  # download sample .glb files (Khronos samples) into fixtures/
 make fuzz-fixtures-check  # verify the checked-in targeted malformed/boundary GLBs
 make test      # unit tests
+make stress-test  # generate a 501 MB grid in build/load-stress and exercise the Release loader
 make ql        # open a preview directly via qlmanage -p fixtures/Box.glb
 ```
 

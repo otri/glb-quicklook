@@ -78,3 +78,14 @@ fixtures:
 	curl -L --max-time 120 -o fixtures/DamagedHelmet.glb $(FIXTURE_BASE)/DamagedHelmet/glTF-Binary/DamagedHelmet.glb
 	curl -L --max-time 120 -o fixtures/Fox.glb           $(FIXTURE_BASE)/Fox/glTF-Binary/Fox.glb
 	printf 'this is not a glb' > fixtures/broken.glb
+
+# Generate the geometry-heavy fixture locally so it stays out of Git.
+$(DERIVED)/load-stress/grid.glb:
+	mkdir -p $(DERIVED)/load-stress
+	python3 scripts/generate_load_stress.py "$@"
+
+.PHONY: stress-test
+stress-test: gen $(DERIVED)/load-stress/grid.glb
+	TEST_RUNNER_GLB_STRESS_MODEL="$(abspath $(DERIVED)/load-stress/grid.glb)" xcodebuild \
+		-project $(APP).xcodeproj -scheme $(APP) -configuration Release -derivedDataPath $(DERIVED) \
+		-parallel-testing-enabled NO -only-testing:UnitTests/ModelLoadStressTests test

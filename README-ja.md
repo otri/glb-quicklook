@@ -35,6 +35,7 @@ make install   # vendor取得 → xcodegen → xcodebuild → /Applications に�
 ```bash
 make fixtures  # テスト用 .glb (Khronos サンプル) を fixtures/ に取得
 make test      # ユニットテスト
+make stress-test  # build/load-stress に 501 MB のモデルを生成し、Release で負荷試験
 make ql        # qlmanage -p fixtures/Box.glb で直接プレビュー起動
 ```
 
