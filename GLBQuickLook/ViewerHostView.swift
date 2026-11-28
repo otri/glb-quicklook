@@ -33,10 +33,16 @@ struct ViewerHostView: View {
         .frame(
             minWidth: 480, idealWidth: 900, maxWidth: .infinity,
             minHeight: 360, idealHeight: 660, maxHeight: .infinity)
-        .task {
+        .task(id: url) {
             do {
-                entity = try await loadViewerEntity(from: url)
+                let loaded = try await loadViewerEntity(from: url)
+                try Task.checkCancellation()
+                loadError = nil
+                entity = loaded
+            } catch is CancellationError {
+                // Closing a viewer must not publish a completed load or an error.
             } catch {
+                guard !Task.isCancelled else { return }
                 loadError = error
             }
         }

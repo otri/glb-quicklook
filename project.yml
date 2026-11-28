@@ -110,6 +110,9 @@ targets:
       - Shared
       - path: ThirdParty/GLTFKit2
         includes: ["*.swift"]
+      - PreviewExtension/PreviewViewController.swift
+      - GLBQuickLook/AppDelegate.swift
+      - GLBQuickLook/ViewerHostView.swift
     dependencies:
       - framework: vendor/GLTFKit2.xcframework
         embed: true
