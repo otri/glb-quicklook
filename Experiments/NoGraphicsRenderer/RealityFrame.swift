@@ -3,7 +3,7 @@ import Metal
 import RealityKit
 
 @MainActor
-func renderReality(_ url: URL) async throws -> [UInt8] {
+func renderReality(_ url: URL, studio: Studio) async throws -> [UInt8] {
     var clock = FrameClock()
     let model = try await loadViewerEntity(from: url)
     clock.mark("viewer_load")
@@ -31,11 +31,13 @@ func renderReality(_ url: URL) async throws -> [UInt8] {
     camera.camera.fieldOfViewOrientation = .vertical
     camera.camera.near = 0.01
     camera.camera.far = 10
-    camera.look(at: .zero, from: Studio.eye, relativeTo: nil)
+    camera.look(at: .zero, from: studio.eye, relativeTo: nil)
     renderer.entities.append(model)
     renderer.entities.append(camera)
     renderer.activeCamera = camera
-    renderer.cameraSettings.colorBackground = .color(CGColor(colorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!, components: [0.18, 0.18, 0.18, 1])!)
+    let bg = studio.background
+    renderer.cameraSettings.colorBackground = .color(CGColor(colorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!,
+                                                             components: [CGFloat(bg.x), CGFloat(bg.y), CGFloat(bg.z), 1])!)
     renderer.cameraSettings.isToneMappingEnabled = false
     renderer.cameraSettings.antialiasing = .none
     renderer.lighting.intensityExponent = -100

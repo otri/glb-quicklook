@@ -50,3 +50,15 @@ python3 Experiments/NoGraphicsRenderer/profile_frames.py "$frame" "$sofa" build/
 For `KHR_texture_basisu`, libktx loads the encoded image and inflates Zstd where applicable. ETC1-compatible RGB blocks can be sampled by an ETC2 RGB Metal texture. The model target applies a small [format patch](etc2-metal.patch) to its build copy of the pinned Metal backend. Alpha-bearing inputs use ASTC in the compressed modes. The GPU path stages inflated UASTC blocks, converts them in place, and copies the resulting ASTC blocks into a sampled texture. The shader samples base color as sRGB, reads roughness and metallic from the linear green and blue channels, and reconstructs the normal-map basis from position and UV derivatives.
 
 The CLI expects the sofa's feature set, including one static indexed triangle primitive, UV set zero, repeat addressing and three embedded texture maps. Append `base`, `packed` or `normal` after the output path for diagnostic views. The normal view visualizes the final world-space normal. Each NoGraphicsAPI run checks the uploaded bytes of every mip after the timed frame. In compute modes it also transcodes the UASTC input independently with libktx and compares those reference bytes to the GPU texture readback.
+
+## Furniture corpus comparison
+
+The corpus driver samples 48 full-detail products across six file-size bands, checks the corpus extremes, and measures three lower LODs on matched products. It fits the same camera to each product on both backends. Validation uses a contrasting clear color to compare silhouettes, checks that the complete object fits in frame, and compares the CPU and GPU transcode images. The timed runs use the gray studio background. A full run requires the local CodePawl ABO export, Python 3 and ImageMagick 7.
+
+```sh
+python3 Experiments/NoGraphicsRenderer/profile_corpus.py \
+  build/nographics-renderer/bin/glb-model-frame \
+  "$HOME/Downloads/_Furniture_abo_glb" build/furniture-corpus
+```
+
+The output directory contains the selection and exclusions in `manifest.json`, per-process timings in `observations.jsonl`, and the rendered PNGs for each product and LOD. [M2 Max corpus results](../../Benchmarks/2026-11-29-m2-max-corpus.md)

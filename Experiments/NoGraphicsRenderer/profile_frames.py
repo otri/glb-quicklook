@@ -11,9 +11,9 @@ import subprocess
 MODES = ("astc", "hybrid", "etc-astc", "etc-hybrid", "rgba8", "realitykit")
 
 
-def measure(executable, model, directory, mode):
+def measure(executable, model, directory, mode, options=()):
     image = directory / f"{mode}.png"
-    process = subprocess.run([executable, mode, model, image], check=True,
+    process = subprocess.run([executable, mode, model, image, *options], check=True,
                              capture_output=True, text=True, timeout=60)
     metrics = {"mode": mode, "images": []}
     for line in process.stdout.splitlines():

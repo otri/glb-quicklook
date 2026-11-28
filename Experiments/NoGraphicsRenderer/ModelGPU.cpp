@@ -217,7 +217,7 @@ bool model_image(ModelGPU *g, uint32_t slot, const uint8_t *bytes, size_t length
     return true;
 }
 
-bool model_draw(ModelGPU *g, const ModelMaterial *material) {
+bool model_draw(ModelGPU *g, const ModelMaterial *material, simd_float4 background) {
     const Draw draw{*material, g->vertices.range.gpu};
     std::memcpy(g->root.range.cpu, &draw, sizeof(draw));
     auto *cmd = gpu::begin_commands(g->pool);
@@ -247,7 +247,7 @@ bool model_draw(ModelGPU *g, const ModelMaterial *material) {
     gpu::initialize_texture(cmd, g->color.texture);
     gpu::initialize_texture(cmd, g->depth.texture);
     gpu::set_texture_descriptor_heap(cmd, g->descriptors);
-    const gpu::ColorAttachment color{.render_view = g->colorView, .load = gpu::LoadOp::clear, .clear = {.18f,.18f,.18f,1}};
+    const gpu::ColorAttachment color{.render_view = g->colorView, .load = gpu::LoadOp::clear, .clear = {background.x, background.y, background.z, background.w}};
     gpu::begin_render_pass(cmd, {.colors = {color}, .depth = {.render_view = g->depthView, .load = gpu::LoadOp::clear}});
     gpu::bind_pso(cmd, g->pipeline);
     gpu::set_depth_stencil(cmd, {.depth_test = true, .depth_write = true});

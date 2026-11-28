@@ -26,19 +26,20 @@ struct FrameClock {
     }
 }
 
-enum Studio {
+struct Studio {
     static let width = 768, height = 512
-    static let eye = SIMD3<Float>(0.70, 0.48, 1.22) * 1.12
+    var eye = SIMD3<Float>(0.70, 0.48, 1.22) * 1.12
+    var background = SIMD4<Float>(0.18, 0.18, 0.18, 1)
     static let key = SIMD4<Float>(simd_normalize(SIMD3(-0.5, 0.85, 1)), 3)
     static let fill = SIMD4<Float>(simd_normalize(SIMD3(0.8, 0.5, -0.4)), 1.0)
     static let fov: Float = 34
-    static var clipFromWorld: simd_float4x4 {
+    var clipFromWorld: simd_float4x4 {
         let z = simd_normalize(eye), x = simd_normalize(simd_cross([0,1,0], z)), y = simd_cross(z, x)
         let worldFromCamera = simd_float4x4(columns: (.init(x, 0), .init(y, 0), .init(z, 0), .init(eye, 1)))
-        let focal = 1 / tan(fov * .pi / 360), near: Float = 0.01, far: Float = 10
+        let focal = 1 / tan(Self.fov * .pi / 360), near: Float = 0.01, far: Float = 10
         let depth = far / (near - far)
         // The Metal backend uses a negative-height viewport to match Vulkan clip Y.
-        return simd_float4x4(columns: ([focal * Float(height) / Float(width),0,0,0], [0,-focal,0,0],
+        return simd_float4x4(columns: ([focal * Float(Self.height) / Float(Self.width),0,0,0], [0,-focal,0,0],
                                       [0,0,depth,-1], [0,0,depth*near,0])) * worldFromCamera.inverse
     }
 }
@@ -111,7 +112,7 @@ private struct ImageKey: Hashable {
     let srgb: Bool
 }
 
-private func renderModel(_ url: URL, mode: String, diagnostic: UInt32) throws -> [UInt8] {
+private func renderModel(_ url: URL, mode: String, diagnostic: UInt32, studio: Studio) throws -> [UInt8] {
     let budget = ModelLoadBudget()
     defer { withExtendedLifetime(budget) {} }
     var clock = FrameClock()
@@ -153,11 +154,11 @@ private func renderModel(_ url: URL, mode: String, diagnostic: UInt32) throws ->
         cache[key] = slot
     }
     clock.mark("textures")
-    var bindings = ModelMaterial(clipFromWorld: Studio.clipFromWorld, eye: .init(Studio.eye, 1),
+    var bindings = ModelMaterial(clipFromWorld: studio.clipFromWorld, eye: .init(studio.eye, 1),
                                  keyLight: Studio.key, fillLight: Studio.fill, baseColor: pbr.baseColorFactor,
                                  factors: .init(pbr.roughnessFactor, pbr.metallicFactor, normal.scale, 0), slots: slots)
     try Task.checkCancellation()
-    guard model_draw(gpu, &bindings) else { throw FrameError("Draw failed") }
+    guard model_draw(gpu, &bindings, studio.background) else { throw FrameError("Draw failed") }
     clock.finish()
     clock.mark("upload_draw_wait")
     var rgba = [UInt8](repeating: 0, count: Studio.width * Studio.height * 4)
@@ -171,13 +172,27 @@ struct ModelCLI {
         do {
             let args = CommandLine.arguments
             let modes = ["lit", "base", "packed", "normal"]
-            guard (4...5).contains(args.count), ["astc", "hybrid", "etc-astc", "etc-hybrid", "rgba8", "realitykit"].contains(args[1]),
-                  let diagnostic = modes.firstIndex(of: args.count == 5 ? args[4] : "lit"),
-                  args[1] != "realitykit" || diagnostic == 0
-            else { throw FrameError("Usage: glb-model-frame astc|hybrid|etc-astc|etc-hybrid|rgba8|realitykit model.glb frame.png [lit|base|packed|normal]") }
+            let usage = FrameError("Usage: glb-model-frame astc|hybrid|etc-astc|etc-hybrid|rgba8|realitykit model.glb frame.png [lit|base|packed|normal] [--distance metres] [--mask-background]")
+            guard args.count >= 4, ["astc", "hybrid", "etc-astc", "etc-hybrid", "rgba8", "realitykit"].contains(args[1]) else { throw usage }
+            var options = args.dropFirst(4)
+            let diagnostic = options.first.flatMap { modes.firstIndex(of: $0) }
+            if diagnostic != nil { options.removeFirst() }
+            guard args[1] != "realitykit" || (diagnostic ?? 0) == 0 else { throw usage }
+            var studio = Studio()
+            while let flag = options.popFirst() {
+                switch flag {
+                case "--distance":
+                    guard let raw = options.popFirst(), let distance = Float(raw),
+                          distance.isFinite, distance > 0.01, distance < 10 else { throw usage }
+                    studio.eye = simd_normalize(studio.eye) * distance
+                case "--mask-background":
+                    studio.background = [1, 0, 1, 1]
+                default: throw usage
+                }
+            }
             let url = URL(fileURLWithPath: args[2])
-            let pixels = args[1] == "realitykit" ? try await renderReality(url)
-                : try renderModel(url, mode: args[1], diagnostic: UInt32(diagnostic))
+            let pixels = args[1] == "realitykit" ? try await renderReality(url, studio: studio)
+                : try renderModel(url, mode: args[1], diagnostic: UInt32(diagnostic ?? 0), studio: studio)
             try save(pixels, to: URL(fileURLWithPath: args[3]))
         } catch {
             FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))

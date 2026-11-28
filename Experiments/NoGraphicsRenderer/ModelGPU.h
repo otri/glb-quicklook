@@ -25,7 +25,7 @@ void model_destroy(ModelGPU *gpu);
 bool model_geometry(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
                     const uint32_t *indices, uint32_t indexCount);
 bool model_image(ModelGPU *gpu, uint32_t slot, const uint8_t *bytes, size_t length, bool srgb, bool astc, bool gpuUASTC, bool preferETC);
-bool model_draw(ModelGPU *gpu, const ModelMaterial *material);
+bool model_draw(ModelGPU *gpu, const ModelMaterial *material, simd_float4 background);
 bool model_readback(ModelGPU *gpu, uint8_t *rgba);
 #ifdef __cplusplus
 }
