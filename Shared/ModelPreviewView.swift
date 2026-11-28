@@ -14,11 +14,7 @@ struct ModelPreviewView: View {
         RealityView { content in
             transform.root.addChild(modelEntity)
             content.add(transform.root)
-            // カメラ操作は自前 (InteractionView + ModelTransformController) なので
-            // カメラ自体は固定配置 (モデルは原点中心・最大辺 1.0 にフレーミング済み)
-            let camera = PerspectiveCamera()
-            camera.position = [0, 0, 2]
-            content.add(camera)
+            content.add(transform.camera)
         }
         .overlay {
             // QL 内では生マウスイベントが当てにならないため、AppKit ビューを
