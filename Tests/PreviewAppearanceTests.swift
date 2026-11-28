@@ -33,6 +33,31 @@ final class PreviewAppearanceTests: XCTestCase {
     }
 
     @MainActor
+    func testNewPreviewsRestoreLastBackgroundChoice() throws {
+        let suite = "PreviewAppearanceTests." + UUID().uuidString
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+
+        func openPreview() throws -> NSButton {
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            let host = NSHostingView(rootView: ModelPreviewView(modelEntity: Entity(),
+                transform: ModelTransformController(), backgroundDefaults: defaults))
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            return try XCTUnwrap(button(in: host))
+        }
+
+        let first = try openPreview()
+        XCTAssertEqual(first.contentTintColor, .white)
+        XCTAssertTrue(first.sendAction(first.action, to: first.target))
+        let second = try openPreview()
+        XCTAssertEqual(second.contentTintColor, .black)
+        XCTAssertTrue(second.sendAction(second.action, to: second.target))
+        XCTAssertEqual(try openPreview().contentTintColor, .white)
+    }
+
+    @MainActor
     private func button(in view: NSView) -> NSButton? {
         if let button = view as? NSButton { return button }
         for child in view.subviews {

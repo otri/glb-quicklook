@@ -6,7 +6,7 @@ A macOS Quick Look extension that previews .glb (glTF Binary) files with the spa
 Native implementation with RealityKit + GLTFKit2 — no WebView, no auto-rotation.
 
 - Drag to orbit, pinch or two-finger scroll to zoom, right-drag (or Shift+drag) to pan
-- Toggle dark ⇄ light background with the button in the top-right corner
+- Toggle dark ⇄ light background with the button in the top-right corner. Finder remembers your choice for future previews.
 - Broken files fall back to the standard Quick Look file info view
 - Opening a .glb with the app (Finder's "Open With" / Cmd+O) shows it in a standalone viewer window
   - To make it the default app for double-click: select a .glb in Finder → "Get Info" → "Open with:" → choose GLBQuickLook → "Change All…"

@@ -4,9 +4,10 @@ import RealityKit
 struct ModelPreviewView: View {
     let modelEntity: Entity
     let transform: ModelTransformController
+    var backgroundDefaults: UserDefaults? = nil
 
     var body: some View {
-        PreviewAppearance(scene: scene)
+        PreviewAppearance(scene: scene, defaults: backgroundDefaults)
     }
 
     private var scene: some View {
@@ -31,8 +32,9 @@ struct ModelPreviewView: View {
 // control on the same AppKit surface so one event updates both directly.
 private struct PreviewAppearance<Scene: View>: NSViewRepresentable {
     let scene: Scene
+    let defaults: UserDefaults?
 
-    func makeNSView(context: Context) -> Surface { Surface(scene: scene) }
+    func makeNSView(context: Context) -> Surface { Surface(scene: scene, defaults: defaults) }
 
     func updateNSView(_ surface: Surface, context: Context) {
         surface.host.rootView = scene
@@ -41,9 +43,13 @@ private struct PreviewAppearance<Scene: View>: NSViewRepresentable {
     final class Surface: NSView {
         let host: NSHostingView<Scene>
         private let button = PressButton()
-        private var dark = true
+        private static var lightBackgroundKey: String { "prefersLightPreviewBackground" }
+        private let defaults: UserDefaults?
+        private var dark: Bool
 
-        init(scene: Scene) {
+        init(scene: Scene, defaults: UserDefaults?) {
+            self.defaults = defaults
+            dark = !(defaults?.bool(forKey: Self.lightBackgroundKey) ?? false)
             host = NSHostingView(rootView: scene)
             super.init(frame: .zero)
             wantsLayer = true
@@ -81,6 +87,7 @@ private struct PreviewAppearance<Scene: View>: NSViewRepresentable {
         private func toggleAppearance() {
             dark.toggle()
             applyAppearance()
+            defaults?.set(!dark, forKey: Self.lightBackgroundKey)
         }
 
         private func applyAppearance() {
