@@ -1,17 +1,22 @@
 import Foundation
+import MappedGeometry
 import RealityKit
 
-private struct Product: Decodable {
+struct Product: Decodable {
     let id, path, cohort: String
     let lod: Int
     let paired: Bool
     let camera_distance: Float
 }
 
-private struct FrameTime: Encodable {
+struct FrameTime: Encodable {
     let loadMS, submitAndWaitMS, totalMS: Double
 
-    init(start: UInt64, loaded: UInt64, complete: UInt64) {
+    let geometryReadyMS, materialAndTexturesMS: Double?
+
+    init(start: UInt64, geometry: UInt64? = nil, loaded: UInt64, complete: UInt64) {
+        geometryReadyMS = geometry.map { Double($0 - start) / 1e6 }
+        materialAndTexturesMS = geometry.map { Double(loaded - $0) / 1e6 }
         loadMS = Double(loaded - start) / 1e6
         submitAndWaitMS = Double(complete - loaded) / 1e6
         totalMS = Double(complete - start) / 1e6
@@ -27,23 +32,32 @@ private struct Pair: Encodable {
 
 private func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
 
-private func directFrame(_ url: URL, studio: Studio, gpu: OpaquePointer) throws -> FrameTime {
+func directFrame(_ url: URL, studio: Studio, gpu: OpaquePointer, profile: TextureProfile? = nil) throws -> FrameTime {
     let start = now()
     let budget = ModelLoadBudget()
     defer { withExtendedLifetime(budget) {} }
     try GLBPreflight.validate(url: url, budget: budget)
     let scene = try DirectScene(url)
     try uploadGeometry(scene.primitive, world: scene.world, gpu: gpu)
+    let geometry = now()
     var bindings = try scene.bindings(diagnostic: 0, studio: studio) { slot, bytes, offset, length, srgb in
         let ok = bytes.withUnsafeBytes { raw in
-            model_image(gpu, slot, raw.bindMemory(to: UInt8.self).baseAddress! + offset, length, srgb,
+            let source = raw.bindMemory(to: UInt8.self).baseAddress! + offset
+            if let profile {
+                return profile.upload(gpu: gpu, slot: slot, source: source, length: length, srgb: srgb)
+            }
+            return model_image(gpu, slot, source, length, srgb,
                         true, true, true) // ETC2 for eligible maps, Metal UASTC to ASTC for normals.
         }
         guard ok else { throw FrameError("Failed to upload texture for slot \(slot)") }
     }
     let loaded = now()
-    guard model_draw(gpu, &bindings, studio.background) else { throw FrameError("Draw failed") }
-    return FrameTime(start: start, loaded: loaded, complete: now())
+    let ok = profile == nil ? model_draw(gpu, &bindings, studio.background)
+                            : model_draw_with_timestamps(gpu, &bindings, studio.background)
+    let complete = now()
+    guard ok else { throw FrameError("Draw failed") }
+    if let profile { try profile.collectGPU(gpu) }
+    return FrameTime(start: start, geometry: geometry, loaded: loaded, complete: complete)
 }
 
 @MainActor
@@ -56,7 +70,7 @@ private func viewerFrame(_ url: URL, scene: RealityStudio) async throws -> Frame
 }
 
 // Compare geometry after both clocks have stopped. Each renderer color-manages its clear color.
-private func silhouetteIoU(_ a: [UInt8], _ b: [UInt8]) throws -> Double {
+func silhouetteIoU(_ a: [UInt8], _ b: [UInt8]) throws -> Double {
     func foreground(_ image: [UInt8], _ i: Int) -> Bool {
         (0..<3).contains { abs(Int(image[i + $0]) - Int(image[$0])) > 4 }
     }
@@ -108,6 +122,64 @@ func compareDirect(manifest: URL, root: URL) async throws {
             if round > 0 {
                 let row = Pair(id: product.id, round: round, noGraphics: ng, realityKit: rk, silhouetteIoU: iou)
                 print(String(decoding: try encoder.encode(row), as: UTF8.self))
+                fflush(stdout)
+            }
+        }
+    }
+}
+
+private struct MappedPair: Encodable {
+    let id: String
+    let round: Int
+    let imported, mapped: FrameTime
+    let silhouetteIoU, meanAbsoluteRGBError: Double
+}
+
+func compareMapped(manifest: URL, root: URL) throws {
+    let products = try JSONDecoder().decode([Product].self, from: Data(contentsOf: manifest))
+        .filter { $0.cohort == "sample" && $0.lod == 0 && $0.paired }
+    guard !products.isEmpty, let gpu = model_create(UInt32(Studio.width), UInt32(Studio.height))
+    else { throw FrameError("Missing products or GPU") }
+    defer { model_destroy(gpu) }
+    var studio = Studio()
+    studio.background = [1,0,1,1]
+    let direction = simd_normalize(studio.eye)
+    func run(_ url: URL, mapped: Bool) throws -> (FrameTime, [UInt8]) {
+        guard model_clear_scene(gpu) else { throw FrameError("Scene reset failed") }
+        let t: FrameTime
+        if mapped {
+            let start = now()
+            var mat = studio.material(diagnostic: 0)
+            var geometry = start
+            let scene = try MappedGLB(url, gpu: gpu, material: &mat) { geometry = now() }
+            defer { withExtendedLifetime(scene) {} }
+            let loaded = now()
+            guard model_draw(gpu, &mat, studio.background) else { throw FrameError("Mapped draw failed") }
+            t = FrameTime(start: start, geometry: geometry, loaded: loaded, complete: now())
+        } else {
+            t = try directFrame(url, studio: studio, gpu: gpu)
+        }
+        var pixels = [UInt8](repeating: 0, count: Studio.width * Studio.height * 4)
+        guard model_readback(gpu, &pixels) else { throw FrameError("Readback failed") }
+        return (t, pixels)
+    }
+    for round in 0...6 {
+        let order = round == 0 ? [0] : products.indices.map { ($0 + round * 7) % products.count }
+        for index in order {
+            let product = products[index]
+            let url = root.appendingPathComponent("engine/\(product.id)/\(product.id).glb")
+            studio.eye = direction * product.camera_distance
+            let mappedFirst = (round + index).isMultiple(of: 2)
+            let first = try run(url, mapped: mappedFirst), second = try run(url, mapped: !mappedFirst)
+            let iou = try silhouetteIoU(first.1, second.1)
+            var difference = 0
+            for i in first.1.indices where i % 4 != 3 { difference += abs(Int(first.1[i]) - Int(second.1[i])) }
+            let mae = Double(difference) / Double(Studio.width * Studio.height * 3)
+            guard iou >= 0.995, mae < 0.5 else { throw FrameError("Mapped frame mismatch for \(product.id): \(iou), \(mae)") }
+            if round > 0 {
+                let pair = MappedPair(id: product.id, round: round, imported: mappedFirst ? second.0 : first.0,
+                                      mapped: mappedFirst ? first.0 : second.0, silhouetteIoU: iou, meanAbsoluteRGBError: mae)
+                print(String(decoding: try JSONEncoder().encode(pair), as: UTF8.self))
                 fflush(stdout)
             }
         }

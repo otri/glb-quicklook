@@ -13,6 +13,11 @@ enum GLBPreflight {
     }
 
     static func validate(data: Data, baseURL: URL, budget: ModelLoadBudget = ModelLoadBudget()) throws {
+        _ = try validatedContents(data: data, baseURL: baseURL, budget: budget)
+    }
+
+    static func validatedContents(data: Data, baseURL: URL, budget: ModelLoadBudget) throws
+        -> (document: [String: Any], binary: Range<Int>?) {
         func fail(_ reason: LocalizedStringResource) -> ViewerModelError { .invalidModel(reason) }
         func word(_ offset: Int) -> Int {
             Int(data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) })
@@ -22,6 +27,7 @@ enum GLBPreflight {
         var offset = 12
         var json: Data?
         var binary: Data?
+        var binaryRange: Range<Int>?
         while offset < data.count {
             guard data.count - offset >= 8 else { throw fail("Truncated chunk header") }
             let length = word(offset), kind = word(offset + 4)
@@ -37,6 +43,7 @@ enum GLBPreflight {
                 json = data[payload]
             case 0x004E4942:
                 guard binary == nil, json != nil else { throw fail("Invalid binary chunk order") }
+                binaryRange = payload
                 binary = data[payload]
             default: break // glTF permits readers to ignore unknown chunk types.
             }
@@ -360,5 +367,6 @@ enum GLBPreflight {
                 }
             }
         }
+        return (document, binaryRange)
     }
 }

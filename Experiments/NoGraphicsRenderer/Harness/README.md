@@ -111,3 +111,33 @@ build/nographics-renderer/bin/glb-model-frame compare-direct \
   build/furniture-corpus/manifest.json "$HOME/Downloads/_Furniture_abo_glb" \
   > build/direct-glb-timings.jsonl
 ```
+
+## Geometry in the original furniture GLBs
+
+`compare-mapped` opens each product's supplied `engine/<id>/<id>.glb` for both routes. One route uses GLTFKit2 and the other binds the validated interleaved mesh directly from a Metal file mapping. Both render all three maps and all mips. The harness checks silhouette overlap and RGB error after GPU completion. Use `glb-model-frame mapped input.glb frame.png` for one frame.
+
+`meshopt-compare` measures reconstruction inside the matching `objects_ktx2` GLBs. It runs serial meshoptimizer, one CPU task per compressed view, and a Metal attribute decoder with concurrent CPU topology decoding. This stage benchmark reuses allocations and checks reconstructed buffers after each measurement.
+
+```sh
+cmake --build build/nographics-renderer --config Release --target glb-model-frame meshopt-compare --parallel
+bin=build/nographics-renderer/bin
+dataset="$HOME/Downloads/_Furniture_abo_glb"
+manifest=build/furniture-corpus/manifest.json
+"$bin/glb-model-frame" compare-mapped "$manifest" "$dataset" > build/mapped-frames.jsonl
+python3 Experiments/NoGraphicsRenderer/Harness/Meshopt/compare.py "$manifest" "$dataset" \
+    --bin "$bin" > build/meshopt-stages.jsonl
+```
+
+## Material and texture profiling
+
+Use the paired furniture manifest and original dataset directory. The first command compares normal draws with instrumented draws and validates their rendered pixels. The second compares serial and concurrent libktx preparation of the same embedded images and validates every output mip.
+
+```sh
+bin=build/nographics-renderer/bin/glb-model-frame
+manifest=build/furniture-corpus/manifest.json
+dataset="$HOME/Downloads/_Furniture_abo_glb"
+"$bin" profile-textures "$manifest" "$dataset" > build/texture-profile.jsonl
+"$bin" profile-texture-workers "$manifest" "$dataset" > build/texture-workers.jsonl
+```
+
+[M2 Max stage and worker measurements](../../../Benchmarks/2026-11-29-m2-max-texture-preparation.md)

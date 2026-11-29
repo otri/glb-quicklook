@@ -16,8 +16,8 @@ if(TARGET model_gpu AND EXISTS "${VENDOR}/GLTFKit2.framework")
     add_library(frame_diagnostics STATIC Frames/FrameDiagnostics.cpp)
     target_link_libraries(frame_diagnostics PRIVATE model_gpu)
     target_include_directories(frame_diagnostics PRIVATE "${KTX}/Headers")
-    set(SWIFT_SOURCES Frames/ModelCLI.swift Frames/RealityFrame.swift Frames/DirectComparison.swift
-        "${REPO}/Shared/GLBPreflight.swift" "${REPO}/Shared/ModelLoadBudget.swift"
+    set(SWIFT_SOURCES Frames/ModelCLI.swift Frames/RealityFrame.swift Frames/DirectComparison.swift Frames/TextureProfile.swift
+        "${REPO}/Shared/ViewerModelError.swift" "${REPO}/Shared/GLBPreflight.swift" "${REPO}/Shared/ModelLoadBudget.swift"
         "${REPO}/Shared/ModelLoader.swift" "${REPO}/Shared/EntitySanitizer.swift" "${REPO}/Shared/EntityFraming.swift"
         "${REPO}/ThirdParty/GLTFKit2/GLTFRealityKit.swift" "${REPO}/ThirdParty/GLTFKit2/GLTFAnimationHelpers.swift")
     list(TRANSFORM SWIFT_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" REGEX "^[^/]")
@@ -25,10 +25,10 @@ if(TARGET model_gpu AND EXISTS "${VENDOR}/GLTFKit2.framework")
         COMMAND ${CMAKE_COMMAND} -E make_directory "${RENDERER_BIN}"
         COMMAND "${XCRUN}" -sdk macosx swiftc -O -target arm64-apple-macos26.0 -parse-as-library
             -import-objc-header "${CMAKE_CURRENT_SOURCE_DIR}/Frames/FrameDiagnostics.h" -I "${RUNTIME_SOURCE}/NoGraphics"
-            -F "${VENDOR}" -Xlinker -rpath -Xlinker "${VENDOR}" -framework GLTFKit2
-            ${SWIFT_SOURCES} $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
+            -I "${RUNTIME_BUILD}" -F "${VENDOR}" -Xlinker -rpath -Xlinker "${VENDOR}" -framework GLTFKit2
+            ${SWIFT_SOURCES} "${RUNTIME_BUILD}/libMappedGLB.a" $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
             -lc++ -framework Metal -framework QuartzCore -o "${RENDERER_BIN}/glb-model-frame"
-        DEPENDS ${SWIFT_SOURCES} Frames/FrameDiagnostics.h "${RUNTIME_SOURCE}/NoGraphics/ModelGPU.h" $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
+        DEPENDS mapped_geometry "${RUNTIME_BUILD}/libMappedGLB.a" ${SWIFT_SOURCES} Frames/FrameDiagnostics.h "${RUNTIME_SOURCE}/NoGraphics/ModelGPU.h" $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
         VERBATIM)
     add_custom_target(glb-model-frame DEPENDS "${RENDERER_BIN}/glb-model-frame")
 endif()
@@ -43,4 +43,22 @@ add_custom_command(OUTPUT "${RENDERER_BIN}/furniture-render"
 add_custom_target(furniture-render DEPENDS "${RENDERER_BIN}/furniture-render")
 if(TARGET furniture_blocks)
     add_custom_target(furniture-corpus DEPENDS furniture_blocks furniture-render)
+endif()
+
+set(MESHOPT "${VENDOR}/source/GLTFKit2/deps/meshoptimizer")
+if(EXISTS "${MESHOPT}/vertexcodec.cpp")
+    add_custom_command(OUTPUT "${RENDERER_BIN}/meshopt.metallib"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${RENDERER_BIN}"
+        COMMAND "${XCRUN}" -sdk macosx metal -std=metal4.0 -c "${RUNTIME_SOURCE}/Meshopt/AttributeV0.metal" -o meshopt.air
+        COMMAND "${XCRUN}" -sdk macosx metallib meshopt.air -o "${RENDERER_BIN}/meshopt.metallib"
+        DEPENDS "${RUNTIME_SOURCE}/Meshopt/AttributeV0.metal" BYPRODUCTS meshopt.air VERBATIM)
+    add_executable(meshopt-compare Meshopt/Compare.mm "${RENDERER_BIN}/meshopt.metallib"
+        "${MESHOPT}/vertexcodec.cpp" "${MESHOPT}/indexcodec.cpp" "${MESHOPT}/vertexfilter.cpp")
+    set_target_properties(meshopt-compare PROPERTIES OBJCXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY "${RENDERER_BIN}")
+    target_compile_features(meshopt-compare PRIVATE cxx_std_20)
+    # Set optimization explicitly so custom Release cache flags cannot skew the codec comparison.
+    target_compile_options(meshopt-compare PRIVATE "$<$<CONFIG:Release>:-O3>" "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+    target_compile_definitions(meshopt-compare PRIVATE "$<$<CONFIG:Release>:NDEBUG>")
+    target_include_directories(meshopt-compare PRIVATE "${MESHOPT}" "${RUNTIME_SOURCE}/Meshopt")
+    target_link_libraries(meshopt-compare PRIVATE "-framework Metal" "-framework Foundation")
 endif()

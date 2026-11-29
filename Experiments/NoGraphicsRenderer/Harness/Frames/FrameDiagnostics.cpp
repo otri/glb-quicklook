@@ -1,5 +1,8 @@
 #include "FrameDiagnostics.h"
 #include <ktx.h>
+#include <array>
+#include <chrono>
+#include <dispatch/dispatch.h>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -35,6 +38,70 @@ bool verify_mips(ModelGPU *gpu, uint32_t slot, const uint8_t *source, size_t len
             std::memcmp(actual.data(), image->pData + offset, size)) {
             std::fprintf(stderr, "Texture %u mip %u differs from reference\n", slot, level);
             return false;
+        }
+    }
+    return true;
+}
+
+namespace {
+// Replay only the libktx portion of model_image_with_info on preflighted corpus inputs.
+// Each job owns its decoder. The normal-map result is inflated UASTC ready for Metal.
+struct CPUImages {
+    const ProfileTextureSource *sources;
+    std::array<ktxTexture2 *, 3> images{};
+    std::array<bool, 3> ready{};
+
+    ~CPUImages() {
+        for (auto *image : images) if (image) ktxTexture_Destroy(ktxTexture(image));
+    }
+
+    static void prepare(void *context, size_t i) {
+        auto &batch = *static_cast<CPUImages *>(context);
+        const auto &src = batch.sources[i];
+        auto &image = batch.images[i];
+        if (ktxTexture2_CreateFromMemory(src.bytes, src.length, KTX_TEXTURE_CREATE_NO_FLAGS, &image) != KTX_SUCCESS) return;
+        auto encoding = ktxTexture2_GetColorModel_e(image);
+        if (encoding != KHR_DF_MODEL_ETC1S && encoding != KHR_DF_MODEL_UASTC) return;
+        bool rgb = ktxTexture2_GetNumComponents(image) == 3;
+        if (ktxTexture_LoadImageData(ktxTexture(image), nullptr, 0) != KTX_SUCCESS) return;
+        batch.ready[i] = encoding == KHR_DF_MODEL_UASTC ||
+            ktxTexture2_TranscodeBasis(image, rgb ? KTX_TTF_ETC1_RGB : KTX_TTF_ASTC_4x4_RGBA, 0) == KTX_SUCCESS;
+    }
+
+    double run(bool parallel) {
+        auto start = std::chrono::steady_clock::now();
+        if (parallel) {
+            dispatch_apply_f(images.size(), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), this, prepare);
+        } else {
+            for (size_t i = 0; i < images.size(); ++i) prepare(this, i);
+        }
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    }
+};
+}
+
+bool compare_cpu_images(const ProfileTextureSource sources[3], bool parallelFirst,
+                        double *serialMS, double *parallelMS) {
+    CPUImages serial{sources}, parallel{sources};
+    if (parallelFirst) {
+        *parallelMS = parallel.run(true);
+        *serialMS = serial.run(false);
+    } else {
+        *serialMS = serial.run(false);
+        *parallelMS = parallel.run(true);
+    }
+    for (size_t i = 0; i < serial.images.size(); ++i) {
+        if (!serial.ready[i] || !parallel.ready[i]) return false;
+        auto *a = ktxTexture(serial.images[i]), *b = ktxTexture(parallel.images[i]);
+        if (a->numLevels != b->numLevels) return false;
+        for (uint32_t mip = 0; mip < a->numLevels; ++mip) {
+            size_t oa{}, ob{};
+            const size_t bytes = ktxTexture_GetImageSize(a, mip);
+            if (ktxTexture_GetImageSize(b, mip) != bytes ||
+                ktxTexture_GetImageOffset(a, mip, 0, 0, &oa) != KTX_SUCCESS ||
+                ktxTexture_GetImageOffset(b, mip, 0, 0, &ob) != KTX_SUCCESS ||
+                oa > a->dataSize || bytes > a->dataSize - oa || ob > b->dataSize || bytes > b->dataSize - ob ||
+                std::memcmp(a->pData + oa, b->pData + ob, bytes)) return false;
         }
     }
     return true;

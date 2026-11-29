@@ -1,0 +1,4 @@
+module CModelGPU {
+    header "ModelGPU.h"
+    export *
+}

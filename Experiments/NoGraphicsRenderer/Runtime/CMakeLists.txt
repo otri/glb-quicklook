@@ -17,9 +17,9 @@ if(EXISTS "${KTX}/libktx.a")
     find_program(PATCH patch REQUIRED)
     execute_process(COMMAND "${PATCH}" -s -f -p1 -i "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/etc2-metal.patch"
                     WORKING_DIRECTORY "${LOCAL_METAL}" COMMAND_ERROR_IS_FATAL ANY)
-    add_library(model_metal STATIC "${LOCAL_METAL}/src/NoGraphicsAPIMetal.mm")
+    add_library(model_metal STATIC NoGraphics/FileMapping.mm)
     target_include_directories(model_metal PUBLIC "${LOCAL_METAL}/include" "${nographicsapi_SOURCE_DIR}/include"
-                               PRIVATE "${nographicsapi_SOURCE_DIR}/src")
+                               PRIVATE "${LOCAL_METAL}/src" "${nographicsapi_SOURCE_DIR}/src")
     set_target_properties(model_metal PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
     target_compile_features(model_metal PUBLIC cxx_std_20)
     target_compile_options(model_metal PRIVATE -fno-objc-arc -fno-exceptions -fno-rtti)
@@ -27,6 +27,16 @@ if(EXISTS "${KTX}/libktx.a")
     target_include_directories(model_gpu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${KTX}/Headers")
     target_link_libraries(model_metal PRIVATE "-framework Metal" "-framework Foundation" "-framework QuartzCore")
     target_link_libraries(model_gpu PRIVATE model_metal "${KTX}/libktx.a")
+    set(MAPPED_SOURCES NoGraphics/MappedGLB.swift
+        "${REPO}/Shared/GLBPreflight.swift" "${REPO}/Shared/ModelLoadBudget.swift"
+        "${REPO}/Shared/ViewerModelError.swift" "${REPO}/Shared/EntityFraming.swift")
+    list(TRANSFORM MAPPED_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" REGEX "^[^/]")
+    add_custom_command(OUTPUT libMappedGLB.a MappedGeometry.swiftmodule
+        COMMAND "${XCRUN}" -sdk macosx swiftc -O -target arm64-apple-macos26.0 -parse-as-library
+            -I "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics" -module-name MappedGeometry -emit-module
+            -emit-module-path MappedGeometry.swiftmodule -emit-library -static ${MAPPED_SOURCES} -o libMappedGLB.a
+        DEPENDS ${MAPPED_SOURCES} NoGraphics/module.modulemap NoGraphics/ModelGPU.h VERBATIM)
+    add_custom_target(mapped_geometry ALL DEPENDS libMappedGLB.a MappedGeometry.swiftmodule model_gpu)
 endif()
 
 add_custom_command(OUTPUT "${RENDERER_BIN}/furniture.metallib"

@@ -10,6 +10,11 @@
 #include <memory>
 #include <vector>
 
+namespace gpu {
+GpuHeap map_file(Device *, const char *, size_t);
+void release_file(GpuHeap);
+}
+
 namespace {
 constexpr auto sampleUsage = gpu::TextureUsage::sampled | gpu::TextureUsage::transfer_destination |
                              gpu::TextureUsage::transfer_source;
@@ -35,7 +40,7 @@ struct Image {
     }
 };
 
-struct Draw { ModelMaterial material; void *vertices; };
+struct Draw { ModelMaterial material; void *vertices, *normals, *uv; uint32_t stride; simd_float4 scale, translation; };
 static_assert(sizeof(ModelVertex) == 48 && offsetof(Draw, vertices) == 160);
 bool ktxOK(KTX_error_code error) {
     return error == KTX_SUCCESS;
@@ -50,6 +55,10 @@ struct ModelGPU {
     gpu::RenderView *colorView{}, *depthView{};
     gpu::PSO *pipeline{}, *compute{};
     gpu::GpuHeap vertices{}, indices{}, root{};
+    gpu::GpuHeap file{};
+    Draw draw{};
+    gpu::GpuRange indexRange{};
+    gpu::IndexType indexType{};
     uint32_t width{}, height{}, indexCount{};
     uint64_t serial{};
     std::array<uint64, 4> timestamps{};
@@ -69,6 +78,7 @@ struct ModelGPU {
         depth.release();
         for (auto &image : images) image.release();
         for (auto heap : {vertices, indices, root}) gpu::destroy_gpu_heap(heap);
+        gpu::release_file(file);
         gpu::destroy_device(device);
     }
     void complete(gpu::CommandBuffer *cmd) {
@@ -116,6 +126,10 @@ bool model_clear_scene(ModelGPU *g) {
     }
     gpu::destroy_gpu_heap(g->vertices);
     gpu::destroy_gpu_heap(g->indices);
+    gpu::release_file(g->file);
+    g->file = {};
+    g->draw = {};
+    g->indexRange = {};
     g->vertices = {};
     g->indices = {};
     g->indexCount = 0;
@@ -128,12 +142,50 @@ void model_destroy(ModelGPU *g) { delete g; }
 
 bool model_geometry(ModelGPU *g, const ModelVertex *vertices, uint32_t count,
                     const uint32_t *indices, uint32_t indexCount) {
+    if (g->file.owner || g->vertices.owner || g->indices.owner) return false;
     g->indexCount = indexCount;
     g->vertices = gpu::create_gpu_heap(g->device, sizeof(*vertices) * count);
     g->indices = gpu::create_gpu_heap(g->device, sizeof(*indices) * indexCount);
     if (!g->vertices.range.cpu || !g->indices.range.cpu) return false;
+    g->draw.vertices = g->vertices.range.gpu;
+    g->indexRange = gpu::gpu_range(g->indices);
+    g->indexType = gpu::IndexType::uint32;
     std::memcpy(g->vertices.range.cpu, vertices, g->vertices.range.size);
     std::memcpy(g->indices.range.cpu, indices, g->indices.range.size);
+    return true;
+}
+
+const uint8_t *model_map_file(ModelGPU *g, const char *path, size_t length) {
+    if (g->file.owner || g->vertices.owner || g->indices.owner) return nullptr;
+    g->file = gpu::map_file(g->device, path, length);
+    return reinterpret_cast<const uint8_t *>(g->file.range.cpu);
+}
+
+bool model_bind_mapped(ModelGPU *g, const ModelMappedGeometry *m) {
+    const auto file = g->file.range;
+    if (!file.cpu || !m->vertexCount || !m->indexCount || m->indexCount % 3 ||
+        m->stride < 12 || m->stride % 4 || (m->indexBytes != 2 && m->indexBytes != 4)) return false;
+    const size_t last = size_t(m->vertexCount - 1) * m->stride;
+    auto fits = [&](size_t offset, size_t bytes) {
+        return offset % 4 == 0 && offset <= file.size && bytes <= file.size - offset;
+    };
+    const size_t indexLength = size_t(m->indexCount) * m->indexBytes;
+    if (!fits(m->position, last + 12) || !fits(m->normal, last + 12) ||
+        !fits(m->uv, last + 8) || !fits(m->indices, indexLength)) return false;
+    auto validIndices = [&]<typename Index>() {
+        for (uint32_t i = 0; i < m->indexCount; ++i) {
+            Index index;
+            std::memcpy(&index, file.cpu + m->indices + size_t(i) * sizeof(Index), sizeof(Index));
+            if (index >= m->vertexCount) return false;
+        }
+        return true;
+    };
+    if (m->indexBytes == 2 ? !validIndices.operator()<uint16_t>() : !validIndices.operator()<uint32_t>()) return false;
+    g->draw = {{}, file.gpu + m->position, file.gpu + m->normal, file.gpu + m->uv,
+               m->stride, m->scale, m->translation};
+    g->indexCount = m->indexCount;
+    g->indexRange = {file.gpu + m->indices, indexLength};
+    g->indexType = m->indexBytes == 2 ? gpu::IndexType::uint16 : gpu::IndexType::uint32;
     return true;
 }
 
@@ -179,6 +231,8 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
         inflatedLimit += std::max(w * h * 4, ((w + 3) / 4) * ((h + 3) / 4) * 16) + 16;
     }
     if (ktxTexture_GetDataSizeUncompressed(ktxTexture(raw)) > inflatedLimit) return false;
+    const auto scheme = raw->supercompressionScheme;
+    const auto inspected = stamp();
     if (!ktxOK(ktxTexture_LoadImageData(ktxTexture(raw), nullptr, 0))) return false;
     auto loaded = stamp();
     auto target = etc ? KTX_TTF_ETC1_RGB : (astc ? KTX_TTF_ASTC_4x4_RGBA : KTX_TTF_RGBA32);
@@ -199,9 +253,11 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
         total += size;
         payload += size;
     }
+    const auto laidOut = stamp();
     image.staging = gpu::create_gpu_heap(g->device, total);
     if (!image.staging.range.cpu || !image.allocate(g->device, {.extent = {raw->baseWidth, raw->baseHeight, 1},
         .mip_levels = raw->numLevels, .format = format, .usage = sampleUsage})) return false;
+    const auto allocated = stamp();
     // The compute dispatch spans the whole staging buffer, including mip alignment gaps.
     if (compute) {
         size_t previousEnd = 0;
@@ -217,6 +273,7 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
             offset > raw->dataSize || mip.size > raw->dataSize - offset) return false;
         std::memcpy(image.staging.range.cpu + mip.offset, raw->pData + offset, mip.size);
     }
+    const auto copied = stamp();
     if (compute) {
         if (!g->compute) g->compute = gpu::create_compute_pso(g->device,
             {{model_shader, model_shader_len}, "convertUASTC", {64, 1, 1}});
@@ -228,19 +285,27 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
     }
     gpu::write_texture_descriptor(g->descriptors, slot, image.texture, gpu::TextureDescriptorType::sampled);
     if (info) {
+        const auto staged = stamp();
         using Milliseconds = std::chrono::duration<double, std::milli>;
         *info = {etc ? ModelETC2RGB : (astc ? ModelASTC4x4 : ModelRGBA8),
                  compute ? ModelMetal : (transcode ? ModelLibKTX : ModelNative),
                  raw->numLevels, payload, total, Milliseconds(loaded-start).count(),
-                 Milliseconds(transcoded-loaded).count(), Milliseconds(stamp()-transcoded).count()};
+                 Milliseconds(transcoded-loaded).count(), Milliseconds(staged-transcoded).count(),
+                 Milliseconds(inspected-start).count(), Milliseconds(loaded-inspected).count(),
+                 Milliseconds(laidOut-transcoded).count(), Milliseconds(allocated-laidOut).count(),
+                 Milliseconds(copied-allocated).count(), Milliseconds(staged-copied).count(), 0,
+                 raw->baseWidth, raw->baseHeight, uint32_t(encoding), uint32_t(scheme)};
+        owner.reset();
+        info->destroyMS = Milliseconds(stamp()-staged).count();
     }
     return true;
 }
 
 static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 background, bool timestamp) {
     g->hasTimestamps = false;
-    const Draw draw{*material, g->vertices.range.gpu};
-    std::memcpy(g->root.range.cpu, &draw, sizeof(draw));
+    if (!g->indexCount) return false;
+    g->draw.material = *material;
+    std::memcpy(g->root.range.cpu, &g->draw, sizeof(Draw));
     auto *cmd = gpu::begin_commands(g->pool);
     if (!cmd) return false;
     if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[0]);
@@ -272,7 +337,7 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
     gpu::begin_render_pass(cmd, {.colors = {color}, .depth = {.render_view = g->depthView, .load = gpu::LoadOp::clear}});
     gpu::bind_pso(cmd, g->pipeline);
     gpu::set_depth_stencil(cmd, {.depth_test = true, .depth_write = true});
-    gpu::draw_indexed(cmd, g->root.range.gpu, gpu::gpu_range(g->indices), gpu::IndexType::uint32, g->indexCount);
+    gpu::draw_indexed(cmd, g->root.range.gpu, g->indexRange, g->indexType, g->indexCount);
     gpu::end_render_pass(cmd);
     if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[3]);
     g->complete(cmd);

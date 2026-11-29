@@ -7,11 +7,19 @@ struct Material {
     float4 eye, keyLight, fillLight, baseColor, factors;
     uint4 slots;
 };
-struct Draw { Material mat; device const Vertex *vertices; };
+struct Draw { Material mat; device const uchar *vertices, *normals, *uv; uint stride; float4 scale, translation; };
 struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; };
 
 vertex Raster modelVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)]]) {
-    Vertex v = draw.vertices[id];
+    if (draw.stride) {
+        ulong offset = ulong(id) * draw.stride;
+        float3 p = *reinterpret_cast<device const packed_float3 *>(draw.vertices + offset);
+        float3 n = *reinterpret_cast<device const packed_float3 *>(draw.normals + offset);
+        float2 uv = *reinterpret_cast<device const packed_float2 *>(draw.uv + offset);
+        p = p * draw.scale.xyz + draw.translation.xyz;
+        return {draw.mat.clipFromWorld * float4(p, 1), p, normalize(n / draw.scale.xyz), uv};
+    }
+    Vertex v = reinterpret_cast<device const Vertex *>(draw.vertices)[id];
     return {draw.mat.clipFromWorld * v.position, v.position.xyz, v.normal.xyz, v.uv};
 }
 

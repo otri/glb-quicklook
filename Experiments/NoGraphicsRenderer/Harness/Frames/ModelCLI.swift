@@ -1,4 +1,5 @@
 import Foundation
+import MappedGeometry
 import GLTFKit2
 import ImageIO
 import RealityKit
@@ -33,6 +34,15 @@ struct Studio {
     static let key = SIMD4<Float>(simd_normalize(SIMD3(-0.5, 0.85, 1)), 3)
     static let fill = SIMD4<Float>(simd_normalize(SIMD3(0.8, 0.5, -0.4)), 1.0)
     static let fov: Float = 34
+    func material(diagnostic: UInt32) -> ModelMaterial {
+        var result = ModelMaterial()
+        result.clipFromWorld = clipFromWorld
+        result.eye = .init(eye, 1)
+        result.keyLight = Self.key
+        result.fillLight = Self.fill
+        result.slots.w = diagnostic
+        return result
+    }
     var clipFromWorld: simd_float4x4 {
         let z = simd_normalize(eye), x = simd_normalize(simd_cross([0,1,0], z)), y = simd_cross(z, x)
         let worldFromCamera = simd_float4x4(columns: (.init(x, 0), .init(y, 0), .init(z, 0), .init(eye, 1)))
@@ -203,19 +213,42 @@ private func renderModel(_ url: URL, mode: String, diagnostic: UInt32, studio: S
     return rgba
 }
 
+private func renderMapped(_ url: URL, studio: Studio, diagnostic: UInt32) throws -> [UInt8] {
+    guard let gpu = model_create(UInt32(Studio.width), UInt32(Studio.height)) else { throw FrameError("Metal unavailable") }
+    defer { model_destroy(gpu) }
+    var material = studio.material(diagnostic: diagnostic)
+    let scene = try MappedGLB(url, gpu: gpu, material: &material)
+    defer { withExtendedLifetime(scene) {} }
+    guard model_draw(gpu, &material, studio.background) else { throw FrameError("Mapped draw failed") }
+    var pixels = [UInt8](repeating: 0, count: Studio.width * Studio.height * 4)
+    guard model_readback(gpu, &pixels) else { throw FrameError("Mapped frame readback failed") }
+    return pixels
+}
+
 @main
 struct ModelCLI {
     @MainActor static func main() async {
         do {
             let args = CommandLine.arguments
+            if let mode = args.dropFirst().first, ["profile-textures", "profile-texture-workers"].contains(mode) {
+                guard args.count == 4 else { throw FrameError("Usage: glb-model-frame \(mode) manifest.json dataset-directory") }
+                let run = mode == "profile-textures" ? profileTextures : profileTextureWorkers
+                try run(URL(fileURLWithPath: args[2]), URL(fileURLWithPath: args[3]))
+                return
+            }
+            if args.dropFirst().first == "compare-mapped" {
+                guard args.count == 4 else { throw FrameError("Usage: glb-model-frame compare-mapped manifest.json dataset-directory") }
+                try compareMapped(manifest: URL(fileURLWithPath: args[2]), root: URL(fileURLWithPath: args[3]))
+                return
+            }
             if args.dropFirst().first == "compare-direct" {
                 guard args.count == 4 else { throw FrameError("Usage: glb-model-frame compare-direct manifest.json dataset-directory") }
                 try await compareDirect(manifest: URL(fileURLWithPath: args[2]), root: URL(fileURLWithPath: args[3]))
                 return
             }
             let modes = ["lit", "base", "packed", "normal"]
-            let usage = FrameError("Usage: glb-model-frame astc|hybrid|etc-astc|etc-hybrid|rgba8|realitykit model.glb frame.png [lit|base|packed|normal] [--distance metres] [--mask-background]")
-            guard args.count >= 4, ["astc", "hybrid", "etc-astc", "etc-hybrid", "rgba8", "realitykit"].contains(args[1]) else { throw usage }
+            let usage = FrameError("Usage: glb-model-frame astc|hybrid|etc-astc|etc-hybrid|rgba8|mapped|realitykit model.glb frame.png [lit|base|packed|normal] [--distance metres] [--mask-background]")
+            guard args.count >= 4, ["astc", "hybrid", "etc-astc", "etc-hybrid", "rgba8", "mapped", "realitykit"].contains(args[1]) else { throw usage }
             var options = args.dropFirst(4)
             let diagnostic = options.first.flatMap { modes.firstIndex(of: $0) }
             if diagnostic != nil { options.removeFirst() }
@@ -233,8 +266,12 @@ struct ModelCLI {
                 }
             }
             let url = URL(fileURLWithPath: args[2])
-            let pixels = args[1] == "realitykit" ? try await renderReality(url, studio: studio)
-                : try renderModel(url, mode: args[1], diagnostic: UInt32(diagnostic ?? 0), studio: studio)
+            let pixels: [UInt8]
+            switch args[1] {
+            case "realitykit": pixels = try await renderReality(url, studio: studio)
+            case "mapped": pixels = try renderMapped(url, studio: studio, diagnostic: UInt32(diagnostic ?? 0))
+            default: pixels = try renderModel(url, mode: args[1], diagnostic: UInt32(diagnostic ?? 0), studio: studio)
+            }
             try save(pixels, to: URL(fileURLWithPath: args[3]))
         } catch {
             FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))

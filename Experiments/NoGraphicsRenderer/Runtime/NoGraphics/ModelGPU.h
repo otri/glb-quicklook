@@ -25,6 +25,9 @@ typedef struct {
     uint32_t levels;
     size_t payloadBytes, stagingBytes;
     double loadMS, transcodeMS, stageMS;
+    // Subintervals of loadMS and stageMS, followed by libktx teardown.
+    double inspectMS, imageDataMS, layoutMS, allocateMS, copyMS, descriptorMS, destroyMS;
+    uint32_t width, height, sourceColorModel, supercompression;
 } ModelUploadInfo;
 typedef struct {
     double computeMS, uploadMS, drawMS;
@@ -39,6 +42,14 @@ bool model_clear_scene(ModelGPU *gpu);
 void model_destroy(ModelGPU *gpu);
 bool model_geometry(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
                     const uint32_t *indices, uint32_t indexCount);
+// The mapped bytes are valid until scene reset or destruction.
+const uint8_t *model_map_file(ModelGPU *gpu, const char *path, size_t length);
+typedef struct {
+    size_t position, normal, uv, indices;
+    uint32_t stride, vertexCount, indexBytes, indexCount;
+    simd_float4 scale, translation;
+} ModelMappedGeometry;
+bool model_bind_mapped(ModelGPU *gpu, const ModelMappedGeometry *geometry);
 bool model_image(ModelGPU *gpu, uint32_t slot, const uint8_t *bytes, size_t length, bool srgb, bool astc, bool gpuUASTC, bool preferETC);
 bool model_draw(ModelGPU *gpu, const ModelMaterial *material, simd_float4 background);
 // Optional instrumentation for clients that collect upload and GPU timings.
