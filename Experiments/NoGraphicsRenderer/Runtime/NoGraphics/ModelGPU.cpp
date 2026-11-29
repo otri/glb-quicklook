@@ -1,6 +1,7 @@
 #include "ModelGPU.h"
 #include "model_shader.h"
 #include "ETC1S/Split.h"
+#include "ETC1S/OfficialMips.h"
 #include <dispatch/dispatch.h>
 #include <NoGraphicsAPI/NoGraphicsAPI.hpp>
 #include <ktx.h>
@@ -216,6 +217,7 @@ using Clock = std::chrono::steady_clock;
 using Milliseconds = std::chrono::duration<double, std::milli>;
 struct PreparedImage {
     ktxTexture2 *raw{};
+    OfficialMips official;
     SplitETC1S split;
     EncodedETC1S encoded;
     gpu::Format format{};
@@ -227,6 +229,7 @@ struct PreparedImage {
 
 // The bundled libktx lazily initializes process-global transcoder tables on the first call.
 bool transcodeBasis(ktxTexture2 *texture, ktx_transcode_fmt_e target) {
+    initializeOfficialBasis();
     static std::mutex lock;
     static std::atomic<bool> ready{false};
     if (!ready.load(std::memory_order_acquire)) {
@@ -278,11 +281,15 @@ bool prepareImage(PreparedImage &p, const ModelTextureSource &src, bool astc, bo
     if (ktxTexture_GetDataSizeUncompressed(ktxTexture(raw)) > inflatedLimit) return false;
     const auto scheme = raw->supercompressionScheme;
     const auto inspected = stamp();
-    const bool split = etc && mode != ModelBatchLibKTX;
-    if (!split && !ktxOK(ktxTexture_LoadImageData(ktxTexture(raw), nullptr, 0))) return false;
+    const bool officialMips = etc && (mode == ModelOfficialSerialMips || mode == ModelOfficialParallelMips);
+    const bool split = etc && mode != ModelBatchLibKTX && !officialMips;
+    if (!split && !officialMips && !ktxOK(ktxTexture_LoadImageData(ktxTexture(raw), nullptr, 0))) return false;
     auto loaded = stamp();
     auto target = etc ? KTX_TTF_ETC1_RGB : (astc ? KTX_TTF_ASTC_4x4_RGBA : KTX_TTF_RGBA32);
-    if (split) {
+    if (officialMips) {
+        if (!transcodeOfficialMips(p.official, src, raw->baseWidth, raw->baseHeight, raw->numLevels,
+                                   mode == ModelOfficialParallelMips, timed)) return false;
+    } else if (split) {
 #if MODEL_SPLIT_ETC1S
         if (!recoverETC1S(bytes, length, raw->baseWidth, raw->baseHeight, raw->numLevels, p.split,
                           mode == ModelBatchStillIndicesMetal,
@@ -317,6 +324,7 @@ bool stageImage(ModelGPU *g, uint32_t slot, PreparedImage &p, ModelUploadInfo *i
     if (image.texture || !gpu::supports_texture_format(g->device, p.format, sampleUsage)) return false;
     const bool entropy = !p.encoded.jobs.empty();
     const bool compute = p.compute, split = p.split.words != nullptr || entropy;
+    const bool externalBlocks = split || !p.official.levels.empty();
     const auto format = p.format;
     auto raw = p.raw;
     auto stamp = [info] { return info ? Clock::now() : Clock::time_point{}; };
@@ -324,9 +332,9 @@ bool stageImage(ModelGPU *g, uint32_t slot, PreparedImage &p, ModelUploadInfo *i
     const auto layout = gpu::get_texture_format_info(format);
     size_t total = 0, payload = 0;
     for (uint32_t level = 0; level < raw->numLevels; ++level) {
-        const size_t pitch = (compute || split) ? ((std::max(1u, raw->baseWidth >> level) + 3) / 4) * layout.bytes_per_block
+        const size_t pitch = (compute || externalBlocks) ? ((std::max(1u, raw->baseWidth >> level) + 3) / 4) * layout.bytes_per_block
                                      : ktxTexture_GetRowPitch(ktxTexture(raw), level);
-        const size_t size = split ? pitch * ((std::max(1u, raw->baseHeight >> level) + 3) / 4) : ktxTexture_GetImageSize(ktxTexture(raw), level);
+        const size_t size = externalBlocks ? pitch * ((std::max(1u, raw->baseHeight >> level) + 3) / 4) : ktxTexture_GetImageSize(ktxTexture(raw), level);
         const size_t w = std::max(1u, raw->baseWidth >> level), h = std::max(1u, raw->baseHeight >> level);
         const size_t block = layout.block_extent.x;
         if (pitch != ((w + block - 1) / block) * layout.bytes_per_block ||
@@ -381,6 +389,13 @@ bool stageImage(ModelGPU *g, uint32_t slot, PreparedImage &p, ModelUploadInfo *i
     }
     for (uint32_t level = 0; level < raw->numLevels; ++level) {
         if (entropy) continue;
+        if (!p.official.levels.empty()) {
+            const auto &mip = image.mips[level];
+            const auto &bytes = p.official.levels[level];
+            if (bytes.size() != mip.size) return false;
+            std::memcpy(image.staging.range.cpu + mip.offset, bytes.data(), mip.size);
+            continue;
+        }
         if (split) {
             const auto &mip = image.mips[level];
             if (p.split.mipOffsets[level] != mip.offset / 8) return false;
@@ -441,7 +456,7 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
 }
 
 bool model_batch_available(ModelBatchMode mode) {
-    if (mode == ModelBatchLibKTX) return true;
+    if (mode == ModelBatchLibKTX || mode == ModelOfficialSerialMips || mode == ModelOfficialParallelMips) return true;
 #if MODEL_SPLIT_ETC1S
     return mode == ModelBatchSplitCPU || mode == ModelBatchSplitMetal || mode == ModelBatchStillIndicesMetal ||
            mode == ModelEntropyPerTexture || mode == ModelEntropyWithinModel;
@@ -472,6 +487,7 @@ bool model_image_batch(ModelGPU *g, const ModelTextureSource *sources, uint32_t 
         auto &p = work.prepared[i];
         if (!stageImage(g, i, p, timings ? &timings[i].upload : nullptr)) return false;
         if (timings) {
+            timings[i].schedule = p.official.schedule;
             timings[i].tablesMS = p.split.tablesMS;
             timings[i].indicesMS = p.split.indicesMS;
             timings[i].largestMipMS = p.split.largestMipMS;

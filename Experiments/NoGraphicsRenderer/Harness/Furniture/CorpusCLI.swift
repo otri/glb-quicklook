@@ -85,7 +85,7 @@ private final class ModelRequest {
         if mask { args.removeLast() }
         try require((3...4).contains(args.count) && ["mapped","buffered","pipeline"].contains(args[2]), "Usage: furniture-render library.metallib mapped|buffered|pipeline [frame-directory] [--mask-background] < prepared-files.txt")
         let clear = mask ? MTLClearColor(red: 1,green: 0,blue: 1,alpha: 1) : MTLClearColor(red: 0.18,green: 0.18,blue: 0.18,alpha: 1)
-        let renderer = try FurnitureRenderer(library: URL(fileURLWithPath: args[1]), width: 768, height: 512, clearColor: clear)
+        let renderer = try PreparedModelRenderer(library: URL(fileURLWithPath: args[1]), width: 768, height: 512, clearColor: clear)
         let folder = args.count == 4 ? URL(fileURLWithPath: args[3],isDirectory: true) : nil
         if let folder { try FileManager.default.createDirectory(at: folder,withIntermediateDirectories: true) }
         let encoder = JSONEncoder()

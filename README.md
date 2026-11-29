@@ -44,6 +44,8 @@ The [targeted fuzz corpus](TestAssets/Fuzz/README.md) includes intentional parse
 mesh, texture, and framing cases plus valid recovery controls. Regenerate it with
 `make fuzz-fixtures`; run the isolated loader and recovery checks with `make fuzz-test`.
 
+The [experimental NoGraphicsAPI renderer](Experiments/NoGraphicsRenderer/README.md) loads supported original GLBs and renders them offscreen on Apple silicon.
+
 ## License
 
 [MIT](LICENSE)

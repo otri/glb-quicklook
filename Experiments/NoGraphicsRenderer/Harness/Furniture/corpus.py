@@ -41,10 +41,10 @@ def stream(products, root, dest, binaries, workers):
             path = Path(scratch)/(item["id"]+".abo")
             distance = camera_distance(item["size_metres"])
             start = time.monotonic()
-            prepare(root/item["ktx2_file"], path, binaries/"libfurniture_blocks.dylib", distance)
+            prepare(root/item["ktx2_file"], path, binaries/"libmodel_blocks.dylib", distance)
             return path, start, time.monotonic()
 
-        cmd = [binaries/"furniture-render", binaries/"furniture.metallib", "buffered"]
+        cmd = [binaries/"furniture-render", binaries/"prepared-model.metallib", "buffered"]
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as renderer:
             def draw(path):
                 print(path, file=renderer.stdin, flush=True)
@@ -132,7 +132,7 @@ def main():
         results = dest/f"frames-{args.input}.jsonl"
         start = time.monotonic()
         with manifest.open() as f, results.open("w") as log:
-            cmd = [binaries/"furniture-render", binaries/"furniture.metallib", args.input]
+            cmd = [binaries/"furniture-render", binaries/"prepared-model.metallib", args.input]
             if args.save_frames:
                 cmd.append(dest/"frames")
             subprocess.run(cmd, stdin=f, stdout=log, check=True)
@@ -156,7 +156,7 @@ def main():
         try:
             current = cache_current(source, path, distance)
             if not current:
-                prepare(source, path, binaries/"libfurniture_blocks.dylib", distance)
+                prepare(source, path, binaries/"libmodel_blocks.dylib", distance)
             return dict(id=product, bytes=path.stat().st_size, reused=current, seconds=time.monotonic()-start)
         except Exception as e:
             return dict(id=product, error=str(e))

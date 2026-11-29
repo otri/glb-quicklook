@@ -1,6 +1,6 @@
 # Renderer test and benchmark harness
 
-This standalone target exercises the first part of a possible glTF renderer on Apple silicon. It uploads a single RGBA texel, stores the texture at descriptor index 1 and draws a triangle with that index in its GPU-addressed draw arguments. The fragment shader reads green and blue from the same packed image, as a glTF material would for roughness and metallic. The probe checks the rendered center pixel and a background pixel after GPU completion.
+For a single original GLB, see the [default renderer command](../README.md#render-an-original-glb). The separate GPU smoke test exercises descriptor indexing on Apple silicon. It uploads a single RGBA texel, stores the texture at descriptor index 1 and draws a triangle with that index in its GPU-addressed draw arguments. The fragment shader reads green and blue from the same packed image, as a glTF material would for roughness and metallic. The probe checks the rendered center pixel and a background pixel after GPU completion.
 
 The experiment uses the native Metal 4 backend and its root-argument and texture-pool conventions. The generated Metal library is embedded in the executable. [Pinned NoGraphicsAPI source](https://github.com/sebbbi/NoGraphicsAPI/tree/ffd9f2ab6b7442dcfbe0cb0051d84d0edb078d89)
 
@@ -9,9 +9,9 @@ The experiment uses the native Metal 4 backend and its root-argument and texture
 Use an Apple silicon Mac running macOS 26 or later. Building from source requires Xcode 26 with the Metal compiler, Git, CMake 3.24 or newer, and network access for the pinned dependency. From the repository root:
 
 ```sh
-cmake -S Experiments/NoGraphicsRenderer -B build/nographics-renderer -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
-cmake --build build/nographics-renderer --target glb-renderer-probe --parallel
-ctest --test-dir build/nographics-renderer --output-on-failure
+cmake -S Experiments/NoGraphicsRenderer -B build/renderer -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+cmake --build build/renderer --target glb-renderer-probe --parallel
+ctest --test-dir build/renderer --output-on-failure
 ```
 
 A prebuilt executable can also run directly on a supported Mac. Success prints `Packed material triangle passed foreground and background readback.`
@@ -26,20 +26,21 @@ Build the pinned GLTFKit2 framework first using the [handoff](../HANDOFF.md). Xc
 mkdir -p build
 printf '%s\n' 'MACOSX_DEPLOYMENT_TARGET = 12.0' > build/renderer-vendor.xcconfig
 XCODE_XCCONFIG_FILE="$PWD/build/renderer-vendor.xcconfig" make vendor GLTFKIT2_LOCAL="$PWD/build/gltfkit2-source"
-cmake -S Experiments/NoGraphicsRenderer -B build/nographics-renderer \
+cmake -S Experiments/NoGraphicsRenderer -B build/renderer \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DFETCHCONTENT_SOURCE_DIR_NOGRAPHICSAPI="$PWD/build/nographics-source"
-cmake --build build/nographics-renderer --target glb-model-frame --parallel
+cmake --build build/renderer --target glb-model-frame --parallel
 
-frame=build/nographics-renderer/bin/glb-model-frame
+frame=build/renderer/bin/glb-model-frame
 sofa="$HOME/Downloads/_Furniture_abo_glb/objects_ktx2/B07QFP4T8V/B07QFP4T8V.glb"
 mkdir -p build/sofa-frames
-"$frame" etc-hybrid "$sofa" build/sofa-frames/sofa.png
+"$frame" "$sofa" build/sofa-frames/sofa.png
 python3 Experiments/NoGraphicsRenderer/Harness/profile_frames.py "$frame" "$sofa" build/sofa-frames --rounds 24
 ```
 
 | Mode | ETC1S RGB maps | UASTC map |
 | --- | --- | --- |
+| `direct` (default) | Official Basis, concurrent textures and mip ranges | Metal compute to ASTC 4×4 |
 | `astc` | CPU to ASTC 4×4 | CPU to ASTC 4×4 |
 | `hybrid` | CPU to ASTC 4×4 | Metal compute to ASTC 4×4 |
 | `etc-astc` | CPU to ETC2 RGB | CPU to ASTC 4×4 |
@@ -47,9 +48,9 @@ python3 Experiments/NoGraphicsRenderer/Harness/profile_frames.py "$frame" "$sofa
 | `rgba8` | CPU to RGBA8 | CPU to RGBA8 |
 | `realitykit` | GLTFKit2 device policy | GLTFKit2 device policy |
 
-For `KHR_texture_basisu`, libktx loads the encoded image and inflates Zstd where applicable. ETC1-compatible RGB blocks can be sampled by an ETC2 RGB Metal texture. The model target applies a small [format patch](../Runtime/NoGraphics/etc2-metal.patch) to its build copy of the pinned Metal backend. Alpha-bearing inputs use ASTC in the compressed modes. The GPU path stages inflated UASTC blocks, converts them in place, and copies the resulting ASTC blocks into a sampled texture. The shader samples base color as sRGB, reads roughness and metallic from the linear green and blue channels, and reconstructs the normal-map basis from position and UV derivatives.
+For `KHR_texture_basisu`, libktx loads the encoded image and inflates Zstd where applicable. ETC1-compatible RGB blocks can be sampled by an ETC2 RGB Metal texture. The model target applies a small [format patch](../Runtime/NoGraphics/etc2-metal.patch) to its build copy of the pinned Metal backend. The default route can discard unused alpha from opaque base color and keep those maps in ETC2 RGB. The single-texture reference modes preserve alpha in ASTC. The GPU path stages inflated UASTC blocks, converts them in place, and copies the resulting ASTC blocks into a sampled texture. The shader samples base color as sRGB, reads roughness and metallic from the linear green and blue channels, and reconstructs the normal-map basis from position and UV derivatives.
 
-The CLI expects the sofa's feature set, including one static indexed triangle primitive, UV set zero, repeat addressing and three embedded texture maps. Append `base`, `packed` or `normal` after the output path for diagnostic views. The normal view visualizes the final world-space normal. Each NoGraphicsAPI run checks the uploaded bytes of every mip after the timed frame. In compute modes it also transcodes the UASTC input independently with libktx and compares those reference bytes to the GPU texture readback.
+The CLI expects the sofa's feature set, including one static indexed triangle primitive, UV set zero, repeat addressing and three embedded texture maps. Append `base`, `packed` or `normal` after the output path for diagnostic views. The normal view visualizes the final world-space normal. The explicit codec diagnostic modes check the uploaded bytes of every mip after the timed frame. In compute modes it also transcodes the UASTC input independently with libktx and compares those reference bytes to the GPU texture readback.
 
 ## Furniture corpus comparison
 
@@ -57,7 +58,7 @@ The corpus driver samples 48 full-detail products across six file-size bands, ch
 
 ```sh
 python3 Experiments/NoGraphicsRenderer/Harness/profile_corpus.py \
-  build/nographics-renderer/bin/glb-model-frame \
+  build/renderer/bin/glb-model-frame \
   "$HOME/Downloads/_Furniture_abo_glb" build/furniture-corpus
 ```
 
@@ -70,11 +71,11 @@ The `furniture-corpus` target draws every full-detail product in the local ABO e
 Use the same vendor checkout and CMake configuration as the model comparison above. To draw directly from the original GLBs with a warm renderer, run:
 
 ```sh
-cmake --build build/nographics-renderer --target furniture-corpus --parallel
+cmake --build build/renderer --target furniture-corpus --parallel
 runner=Experiments/NoGraphicsRenderer/Harness/Furniture/corpus.py
 dataset="$HOME/Downloads/_Furniture_abo_glb"
 out=build/whole-furniture
-bin=build/nographics-renderer/bin
+bin=build/renderer/bin
 python3 "$runner" stream "$dataset" "$out" --bin "$bin"
 ```
 
@@ -104,10 +105,17 @@ Each reader reuses the device, render targets, pipelines, and a bounded pool of 
 
 `compare-direct` opens the original GLB for each renderer and measures through the first completed GPU draw. It retains the devices, render targets, and pipelines between models. Each request runs preflight, decodes geometry and materials, and creates fresh model resources. The NoGraphicsAPI path consumes embedded KTX2 bytes directly, selects ETC2/ASTC, and runs the UASTC normal-map transcode on the GPU. RealityKit uses the same `loadViewerEntity` as Quick Look.
 
-Use the screening manifest produced by the furniture corpus comparison above. Each compatible full-detail sample is measured six times per renderer after a separate warm-up pair. Each product gets both backend orders. The harness checks the silhouettes after timing.
+Use the screening manifest produced by the furniture corpus comparison above. To restore the same sample from the recorded benchmark on a fresh checkout, run
 
 ```sh
-build/nographics-renderer/bin/glb-model-frame compare-direct \
+mkdir -p build/furniture-corpus
+python3 -c 'import gzip,json; print(json.dumps(json.load(gzip.open("Benchmarks/2026-11-29-m2-max-corpus.json.gz"))["cases"]))' > build/furniture-corpus/manifest.json
+```
+
+Each compatible full-detail sample is measured six times per renderer after a separate warm-up pair. Each product gets both backend orders. The harness checks the silhouettes after timing.
+
+```sh
+build/renderer/bin/glb-model-frame compare-direct \
   build/furniture-corpus/manifest.json "$HOME/Downloads/_Furniture_abo_glb" \
   > build/direct-glb-timings.jsonl
 ```
@@ -119,8 +127,8 @@ build/nographics-renderer/bin/glb-model-frame compare-direct \
 `meshopt-compare` measures reconstruction inside the matching `objects_ktx2` GLBs. It runs serial meshoptimizer, one CPU task per compressed view, and a Metal attribute decoder with concurrent CPU topology decoding. This stage benchmark reuses allocations and checks reconstructed buffers after each measurement.
 
 ```sh
-cmake --build build/nographics-renderer --config Release --target glb-model-frame meshopt-compare --parallel
-bin=build/nographics-renderer/bin
+cmake --build build/renderer --config Release --target glb-model-frame meshopt-compare --parallel
+bin=build/renderer/bin
 dataset="$HOME/Downloads/_Furniture_abo_glb"
 manifest=build/furniture-corpus/manifest.json
 "$bin/glb-model-frame" compare-mapped "$manifest" "$dataset" > build/mapped-frames.jsonl
@@ -133,7 +141,7 @@ python3 Experiments/NoGraphicsRenderer/Harness/Meshopt/compare.py "$manifest" "$
 Use the paired furniture manifest and original dataset directory. The first command compares normal draws with instrumented draws and validates their rendered pixels. The second compares serial and concurrent libktx preparation of the same embedded images and validates every output mip.
 
 ```sh
-bin=build/nographics-renderer/bin/glb-model-frame
+bin=build/renderer/bin/glb-model-frame
 manifest=build/furniture-corpus/manifest.json
 dataset="$HOME/Downloads/_Furniture_abo_glb"
 "$bin" profile-textures "$manifest" "$dataset" > build/texture-profile.jsonl
@@ -206,3 +214,15 @@ python3 Experiments/NoGraphicsRenderer/Harness/ETC1S/inventory.py "$HOME/Downloa
 ```
 
 [Within-model measurements and corpus inventory](../../../Benchmarks/2026-11-29-m2-max-within-model-entropy.md)
+
+### Official Basis mip scheduling
+
+Use the standard Release build. It includes the matching Basis headers. The harness compares whole-texture libktx, serial mip calls into the bundled Basis decoder, and two concurrent mip ranges per ETC1S texture. Each measured row includes the logical CPUs at the beginning and end of both parallel mip ranges and the signed difference between their decode completion times. Positive values mean the smaller mips finished later. Use the device tree on the machine running the benchmark to identify the cluster for each logical CPU.
+
+```sh
+build/renderer/bin/glb-model-frame compare-mip-scheduling \
+  build/furniture-corpus/manifest.json "$HOME/Downloads/_Furniture_abo_glb" > build/mip-scheduling.jsonl
+ioreg -p IODeviceTree -r -n cpus -l | rg 'cpu[0-9]+@|cluster-type|logical-cpu-id'
+```
+
+[M2 Max timings and core observations](../../../Benchmarks/2026-11-29-m2-max-mip-scheduling.md)

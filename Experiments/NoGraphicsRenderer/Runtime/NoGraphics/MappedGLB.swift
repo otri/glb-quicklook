@@ -2,7 +2,7 @@ import CModelGPU
 import Foundation
 import simd
 
-/// Direct draw path for the single-primitive, interleaved furniture GLBs.
+/// Direct draw path for single-primitive GLBs with interleaved vertex buffers.
 public final class MappedGLB {
     private let budget = ModelLoadBudget()
 

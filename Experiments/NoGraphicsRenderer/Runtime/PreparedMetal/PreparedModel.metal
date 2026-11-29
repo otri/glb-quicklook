@@ -9,7 +9,7 @@ struct Params {
 };
 struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; };
 
-vertex Raster furnitureVertex(uint id [[vertex_id]], constant Params &p [[buffer(0)]],
+vertex Raster preparedModelVertex(uint id [[vertex_id]], constant Params &p [[buffer(0)]],
         device const short4 *positions [[buffer(1)]], device const char4 *normals [[buffer(2)]],
         device const uchar *coords [[buffer(3)]]) {
     float3 pos = max(float3(-1), float3(positions[id].xyz) / 32767) * p.scale.xyz + p.shift.xyz;
@@ -18,7 +18,7 @@ vertex Raster furnitureVertex(uint id [[vertex_id]], constant Params &p [[buffer
     return {p.clip * float4(pos, 1), pos, normal, uv};
 }
 
-fragment float4 furnitureFragment(Raster in [[stage_in]], constant Params &p [[buffer(0)]],
+fragment float4 preparedModelFragment(Raster in [[stage_in]], constant Params &p [[buffer(0)]],
         array<texture2d<float>, 5> maps [[texture(0)]], array<sampler, 5> samplers [[sampler(0)]]) {
     uint mask = p.flags.x;
     float4 base = p.base;

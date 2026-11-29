@@ -54,10 +54,16 @@ bool model_image(ModelGPU *gpu, uint32_t slot, const uint8_t *bytes, size_t leng
 bool model_draw(ModelGPU *gpu, const ModelMaterial *material, simd_float4 background);
 // Batch preparation for independent embedded textures. GPU resource creation stays on the calling thread.
 typedef enum { ModelBatchLibKTX, ModelBatchSplitCPU, ModelBatchSplitMetal, ModelBatchStillIndicesMetal,
-               ModelEntropyPerTexture, ModelEntropyWithinModel } ModelBatchMode;
+               ModelEntropyPerTexture, ModelEntropyWithinModel, ModelOfficialSerialMips, ModelOfficialParallelMips } ModelBatchMode;
 // discardAlpha opts in to RGB for an ETC1S map whose alpha has no material semantics.
 typedef struct { const uint8_t *bytes; size_t length; bool srgb, discardAlpha; } ModelTextureSource;
 typedef struct {
+    bool sampled;
+    int ownerStartCPU, ownerEndCPU, helperStartCPU, helperEndCPU;
+    double helperMinusOwnerMS;
+} ModelMipSchedule;
+typedef struct {
+    ModelMipSchedule schedule;
     ModelUploadInfo upload;
     double tablesMS, indicesMS, largestMipMS;
 } ModelTextureTiming;

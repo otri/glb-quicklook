@@ -19,16 +19,16 @@ if(TARGET model_gpu AND EXISTS "${VENDOR}/GLTFKit2.framework")
     set(SWIFT_SOURCES Frames/ModelCLI.swift Frames/RealityFrame.swift Frames/DirectComparison.swift Frames/TextureProfile.swift Frames/SplitComparison.swift
         "${REPO}/Shared/ViewerModelError.swift" "${REPO}/Shared/GLBPreflight.swift" "${REPO}/Shared/ModelLoadBudget.swift"
         "${REPO}/Shared/ModelLoader.swift" "${REPO}/Shared/EntitySanitizer.swift" "${REPO}/Shared/EntityFraming.swift"
-        "${REPO}/ThirdParty/GLTFKit2/GLTFRealityKit.swift" "${REPO}/ThirdParty/GLTFKit2/GLTFAnimationHelpers.swift")
+        "${REPO}/ThirdParty/GLTFKit2/GLTFAccessorArrays.swift" "${REPO}/ThirdParty/GLTFKit2/GLTFRealityKit.swift" "${REPO}/ThirdParty/GLTFKit2/GLTFAnimationHelpers.swift")
     list(TRANSFORM SWIFT_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" REGEX "^[^/]")
     add_custom_command(OUTPUT "${RENDERER_BIN}/glb-model-frame"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${RENDERER_BIN}"
         COMMAND "${XCRUN}" -sdk macosx swiftc -O -target arm64-apple-macos26.0 -parse-as-library
             -import-objc-header "${CMAKE_CURRENT_SOURCE_DIR}/Frames/FrameDiagnostics.h" -I "${RUNTIME_SOURCE}/NoGraphics"
             -I "${RUNTIME_BUILD}" -F "${VENDOR}" -Xlinker -rpath -Xlinker "${VENDOR}" -framework GLTFKit2
-            ${SWIFT_SOURCES} "${RUNTIME_BUILD}/libMappedGLB.a" $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
+            ${SWIFT_SOURCES} "${RUNTIME_BUILD}/libGLBModelRuntime.a" "${RUNTIME_BUILD}/libMappedGLB.a" $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
             -lc++ -framework Metal -framework QuartzCore -o "${RENDERER_BIN}/glb-model-frame"
-        DEPENDS mapped_geometry "${RUNTIME_BUILD}/libMappedGLB.a" ${SWIFT_SOURCES} Frames/FrameDiagnostics.h "${RUNTIME_SOURCE}/NoGraphics/ModelGPU.h" $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
+        DEPENDS glb_model mapped_geometry "${RUNTIME_BUILD}/libGLBModelRuntime.a" "${RUNTIME_BUILD}/libMappedGLB.a" ${SWIFT_SOURCES} Frames/FrameDiagnostics.h "${RUNTIME_SOURCE}/NoGraphics/ModelGPU.h" $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
         VERBATIM)
     add_custom_target(glb-model-frame DEPENDS "${RENDERER_BIN}/glb-model-frame")
 endif()
@@ -41,8 +41,8 @@ add_custom_command(OUTPUT "${RENDERER_BIN}/furniture-render"
     DEPENDS Furniture/CorpusCLI.swift prepared_metal "${RUNTIME_BUILD}/libPreparedMetal.a"
         "${RUNTIME_BUILD}/PreparedMetal.swiftmodule" VERBATIM)
 add_custom_target(furniture-render DEPENDS "${RENDERER_BIN}/furniture-render")
-if(TARGET furniture_blocks)
-    add_custom_target(furniture-corpus DEPENDS furniture_blocks furniture-render)
+if(TARGET model_blocks)
+    add_custom_target(furniture-corpus DEPENDS model_blocks furniture-render)
 endif()
 
 set(MESHOPT "${VENDOR}/source/GLTFKit2/deps/meshoptimizer")

@@ -34,7 +34,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--bin", type=Path, default=Path("build/nographics-renderer/bin"))
+    parser.add_argument("--bin", type=Path, default=Path("build/renderer/bin"))
     args = parser.parse_args()
     fields = "round serialMS indicesMS attributesMS parallelMS hybridMS directoryMS gpuMS maxNormalError".split()
     for p in json.loads(args.manifest.read_text()):

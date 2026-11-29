@@ -1,4 +1,5 @@
 import Foundation
+import GLBModelRuntime
 import simd
 
 final class TextureProfile: Encodable {
@@ -57,7 +58,7 @@ func profileTextures(manifest: URL, root: URL) throws {
     var first = [UInt8](repeating: 0, count: count), second = first
     func run(_ url: URL, _ profile: TextureProfile?, pixels: inout [UInt8]) throws -> FrameTime {
         guard model_clear_scene(gpu) else { throw FrameError("Scene reset failed") }
-        let times = try directFrame(url, studio: studio, gpu: gpu, profile: profile)
+        let times = try serialTextureFrame(url, studio: studio, gpu: gpu, profile: profile)
         guard model_readback(gpu, &pixels) else { throw FrameError("Frame readback failed") }
         return times
     }
@@ -107,16 +108,13 @@ func profileTextureWorkers(manifest: URL, root: URL) throws {
         let order = round == 0 ? [0] : products.indices.map { ($0 + 7 * round) % products.count }
         for index in order {
             let p = products[index], url = root.appendingPathComponent(p.path)
-            let budget = ModelLoadBudget()
-            defer { withExtendedLifetime(budget) {} }
-            try GLBPreflight.validate(url: url, budget: budget)
-            let scene = try DirectScene(url)
+            let scene = try GLBModel(url)
+            defer { withExtendedLifetime(scene) {} }
             var buffers = [NSData](), sources = [ProfileTextureSource]()
-            _ = try scene.bindings(diagnostic: 0, studio: Studio()) { slot, data, offset, length, _ in
-                guard Int(slot) == sources.count else { throw FrameError("Unexpected slot order") }
-                let buffer = data as NSData
+            for image in try scene.textures(for: Studio().material(diagnostic: 0)).images {
+                let buffer = image.bytes as NSData
                 buffers.append(buffer)
-                sources.append(.init(bytes: buffer.bytes.assumingMemoryBound(to: UInt8.self) + offset, length: length))
+                sources.append(.init(bytes: buffer.bytes.assumingMemoryBound(to: UInt8.self) + image.offset, length: image.length))
             }
             guard sources.count == 3 else { throw FrameError("Expected three distinct source textures") }
             var serial = 0.0, parallel = 0.0

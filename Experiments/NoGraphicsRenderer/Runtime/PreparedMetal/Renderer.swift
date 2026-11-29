@@ -127,7 +127,7 @@ private struct TextureKey: Hashable {
     let format: UInt
 }
 
-public final class FurnitureRenderer {
+public final class PreparedModelRenderer {
     public let device: MTLDevice
     let clear: MTLClearColor
     let queue: MTLCommandQueue
@@ -146,8 +146,8 @@ public final class FurnitureRenderer {
         queue = q
         let lib = try d.makeLibrary(URL: library)
         let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = lib.makeFunction(name: "furnitureVertex")
-        desc.fragmentFunction = lib.makeFunction(name: "furnitureFragment")
+        desc.vertexFunction = lib.makeFunction(name: "preparedModelVertex")
+        desc.fragmentFunction = lib.makeFunction(name: "preparedModelFragment")
         let attachment = desc.colorAttachments[0]!
         attachment.pixelFormat = .rgba8Unorm_srgb
         desc.depthAttachmentPixelFormat = .depth32Float

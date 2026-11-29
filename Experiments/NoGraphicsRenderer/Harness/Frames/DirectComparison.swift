@@ -1,4 +1,5 @@
 import Foundation
+import GLBModelRuntime
 import MappedGeometry
 import RealityKit
 
@@ -32,22 +33,32 @@ private struct Pair: Encodable {
 
 private func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
 
-func directFrame(_ url: URL, studio: Studio, gpu: OpaquePointer, profile: TextureProfile? = nil) throws -> FrameTime {
+func directFrame(_ url: URL, studio: Studio, gpu: OpaquePointer, diagnostic: UInt32 = 0) throws -> FrameTime {
     let start = now()
-    let budget = ModelLoadBudget()
-    defer { withExtendedLifetime(budget) {} }
-    try GLBPreflight.validate(url: url, budget: budget)
-    let scene = try DirectScene(url)
-    try uploadGeometry(scene.primitive, world: scene.world, gpu: gpu)
+    let scene = try GLBModel(url)
+    defer { withExtendedLifetime(scene) {} }
+    var geometry = start
+    var material = try scene.prepare(on: gpu, material: studio.material(diagnostic: diagnostic)) { geometry = now() }
+    let loaded = now()
+    guard model_draw(gpu, &material, studio.background) else { throw FrameError("Draw failed") }
+    return FrameTime(start: start, geometry: geometry, loaded: loaded, complete: now())
+}
+
+func serialTextureFrame(_ url: URL, studio: Studio, gpu: OpaquePointer, profile: TextureProfile? = nil) throws -> FrameTime {
+    let start = now()
+    let scene = try GLBModel(url)
+    defer { withExtendedLifetime(scene) {} }
+    try scene.uploadGeometry(to: gpu)
     let geometry = now()
-    var bindings = try scene.bindings(diagnostic: 0, studio: studio) { slot, bytes, offset, length, srgb in
-        let ok = bytes.withUnsafeBytes { raw in
-            let source = raw.bindMemory(to: UInt8.self).baseAddress! + offset
+    let textures = try scene.textures(for: studio.material(diagnostic: 0))
+    var bindings = textures.bindings
+    for (index, image) in textures.images.enumerated() {
+        let slot = UInt32(index)
+        let ok = image.withBytes { source in
             if let profile {
-                return profile.upload(gpu: gpu, slot: slot, source: source, length: length, srgb: srgb)
+                return profile.upload(gpu: gpu, slot: slot, source: source, length: image.length, srgb: image.srgb)
             }
-            return model_image(gpu, slot, source, length, srgb,
-                        true, true, true) // ETC2 for eligible maps, Metal UASTC to ASTC for normals.
+            return model_image(gpu, slot, source, image.length, image.srgb, true, true, true)
         }
         guard ok else { throw FrameError("Failed to upload texture for slot \(slot)") }
     }
@@ -157,7 +168,7 @@ func compareMapped(manifest: URL, root: URL) throws {
             guard model_draw(gpu, &mat, studio.background) else { throw FrameError("Mapped draw failed") }
             t = FrameTime(start: start, geometry: geometry, loaded: loaded, complete: now())
         } else {
-            t = try directFrame(url, studio: studio, gpu: gpu)
+            t = try serialTextureFrame(url, studio: studio, gpu: gpu)
         }
         var pixels = [UInt8](repeating: 0, count: Studio.width * Studio.height * 4)
         guard model_readback(gpu, &pixels) else { throw FrameError("Readback failed") }

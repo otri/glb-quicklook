@@ -1,10 +1,13 @@
 import Foundation
+import GLBModelRuntime
 import simd
 
 private enum Route: String {
-    case serial, workers, splitCPU, splitMetal, opaqueWorkers, opaqueMetal, stillIndicesMetal, entropyPerTexture, entropyWithinModel
+    case serial, workers, splitCPU, splitMetal, opaqueWorkers, opaqueMetal, stillIndicesMetal, entropyPerTexture, entropyWithinModel, serialMips, parallelMips
     var mode: ModelBatchMode {
         switch self {
+        case .serialMips: ModelOfficialSerialMips
+        case .parallelMips: ModelOfficialParallelMips
         case .entropyPerTexture: ModelEntropyPerTexture
         case .entropyWithinModel: ModelEntropyWithinModel
         case .stillIndicesMetal: ModelBatchStillIndicesMetal
@@ -13,19 +16,28 @@ private enum Route: String {
         default: ModelBatchLibKTX
         }
     }
-    var ignoreAlpha: Bool { self == .opaqueWorkers || self == .opaqueMetal || self == .stillIndicesMetal || self == .entropyPerTexture || self == .entropyWithinModel }
+    var ignoreAlpha: Bool { self == .opaqueWorkers || self == .opaqueMetal || self == .stillIndicesMetal || self == .entropyPerTexture || self == .entropyWithinModel || self == .serialMips || self == .parallelMips }
 }
 
-private struct MapSource {
-    let bytes: Data
-    let offset, length: Int
-    let srgb: Bool
+private struct MipSchedule: Encodable {
+    let ownerStartCPU, ownerEndCPU, helperStartCPU, helperEndCPU: Int32
+    let helperMinusOwnerMS: Double
+
+    init(_ s: ModelMipSchedule) {
+        ownerStartCPU = s.ownerStartCPU
+        ownerEndCPU = s.ownerEndCPU
+        helperStartCPU = s.helperStartCPU
+        helperEndCPU = s.helperEndCPU
+        helperMinusOwnerMS = s.helperMinusOwnerMS
+    }
 }
 
 private struct SliceTime: Encodable {
+    let schedule: MipSchedule?
     let format: String
     let tablesMS, indicesMS, largestMipMS, stageMS, transcodeMS, copyMS: Double
     init(_ t: ModelTextureTiming) {
+        schedule = t.schedule.sampled ? MipSchedule(t.schedule) : nil
         format = t.upload.format == ModelETC2RGB ? "ETC2 RGB" : "ASTC 4x4"
         tablesMS = t.tablesMS
         indicesMS = t.indicesMS
@@ -53,30 +65,17 @@ private struct ProductRun: Encodable {
 private func batchFrame(_ url: URL, _ gpu: OpaquePointer, _ studio: Studio, _ route: Route,
                         verify: Bool, timePack: Bool = false) throws -> Observation {
     func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
-    let start = now(), budget = ModelLoadBudget()
-    defer { withExtendedLifetime(budget) {} }
-    try GLBPreflight.validate(url: url, budget: budget)
-    let scene = try DirectScene(url)
-    try uploadGeometry(scene.primitive, world: scene.world, gpu: gpu)
+    let start = now()
+    let scene = try GLBModel(url)
+    defer { withExtendedLifetime(scene) {} }
+    try scene.uploadGeometry(to: gpu)
     let geometry = now()
-    var maps = [MapSource]()
-    var mat = try scene.bindings(diagnostic: 0, studio: studio) { slot, bytes, offset, length, srgb in
-        guard Int(slot) == maps.count else { throw FrameError("Unexpected texture slot") }
-        maps.append(MapSource(bytes: bytes, offset: offset, length: length, srgb: srgb))
+    let textures = try scene.textures(for: studio.material(diagnostic: 0))
+    var mat = textures.bindings
+    var times = [ModelTextureTiming](repeating: .init(), count: textures.images.count)
+    try times.withUnsafeMutableBufferPointer { buffer in
+        try textures.upload(to: gpu, mode: route.mode, discardOpaqueAlpha: route.ignoreAlpha, timings: buffer)
     }
-    var sources = [ModelTextureSource]()
-    var times = [ModelTextureTiming](repeating: .init(), count: maps.count)
-    // Keep the original GLB bytes borrowed through the synchronous worker join.
-    func prepare(_ i: Int) -> Bool {
-        if i == maps.count { return model_image_batch(gpu, sources, UInt32(i), route.mode, &times) }
-        return maps[i].bytes.withUnsafeBytes { raw in
-            let p = raw.bindMemory(to: UInt8.self).baseAddress! + maps[i].offset
-            sources.append(.init(bytes: p, length: maps[i].length, srgb: maps[i].srgb,
-                                 discardAlpha: route.ignoreAlpha && i == 0))
-            return prepare(i + 1)
-        }
-    }
-    guard prepare(0) else { throw FrameError("Failed preparing \(url.lastPathComponent) via \(route.rawValue)") }
     let loaded = now()
     var packMS = 0.0
     let drawn = timePack ? model_draw_measuring_etc_pack(gpu, &mat, studio.background, &packMS)
@@ -84,9 +83,9 @@ private func batchFrame(_ url: URL, _ gpu: OpaquePointer, _ studio: Studio, _ ro
     guard drawn else { throw FrameError("Batch draw failed") }
     let frame = FrameTime(start: start, geometry: geometry, loaded: loaded, complete: now())
     if verify {
-        for (i, map) in maps.enumerated() {
-            let ok = map.bytes.withUnsafeBytes { raw in
-                verify_mips(gpu, UInt32(i), raw.bindMemory(to: UInt8.self).baseAddress! + map.offset,
+        for (i, map) in textures.images.enumerated() {
+            let ok = map.withBytes { bytes in
+                verify_mips(gpu, UInt32(i), bytes,
                             map.length, times[i].upload)
             }
             guard ok else { throw FrameError("Mip mismatch: \(url.lastPathComponent), \(route.rawValue), slot \(i)") }
@@ -117,7 +116,7 @@ func compareSplit(manifest: URL, root: URL) throws {
                 let route = routes[(j + index + round) % routes.count]
                 guard model_clear_scene(gpu) else { throw FrameError("Scene reset failed") }
                 if route == .serial {
-                    results[route.rawValue] = Observation(frame: try directFrame(url, studio: studio, gpu: gpu), maps: [])
+                    results[route.rawValue] = Observation(frame: try serialTextureFrame(url, studio: studio, gpu: gpu), maps: [])
                 } else {
                     results[route.rawValue] = try batchFrame(url, gpu, studio, route, verify: round == 1)
                 }
@@ -223,7 +222,7 @@ private func compareIndexRoutes(manifest: URL, root: URL, reference: Route, roun
     }
 }
 
-private struct EntropyRun: Encodable {
+private struct RouteComparison: Encodable {
     let id: String
     let round: Int
     let order: [String]
@@ -232,18 +231,25 @@ private struct EntropyRun: Encodable {
 }
 
 func compareEntropy(manifest: URL, root: URL) throws {
+    try compareRoutes(manifest: manifest, root: root, routes: [.opaqueWorkers, .entropyPerTexture, .entropyWithinModel], rounds: 3)
+}
+
+func compareMipScheduling(manifest: URL, root: URL) throws {
+    try compareRoutes(manifest: manifest, root: root, routes: [.opaqueWorkers, .serialMips, .parallelMips], rounds: 6)
+}
+
+private func compareRoutes(manifest: URL, root: URL, routes: [Route], rounds: Int) throws {
     let products = try JSONDecoder().decode([Product].self, from: Data(contentsOf: manifest))
         .filter { $0.cohort == "sample" && $0.lod == 0 && $0.paired }
-    guard !products.isEmpty, model_batch_available(ModelEntropyWithinModel),
+    guard !products.isEmpty, routes.allSatisfy({ model_batch_available($0.mode) }),
           let gpu = model_create(UInt32(Studio.width), UInt32(Studio.height))
     else { throw FrameError("Missing products, split decoder or GPU") }
     defer { model_destroy(gpu) }
-    let routes: [Route] = [.opaqueWorkers, .entropyPerTexture, .entropyWithinModel]
     var studio = Studio()
     let direction = simd_normalize(studio.eye)
     let encoder = JSONEncoder()
     var errors = [Int](repeating: 0, count: products.count)
-    for round in 0...3 {
+    for round in 0...rounds {
         for i in products.indices {
             let index = (i + 7 * round) % products.count
             let product = products[index]
@@ -266,7 +272,7 @@ func compareEntropy(manifest: URL, root: URL) throws {
                 }
             }
             if round > 0 {
-                let row = EntropyRun(id: product.id, round: round, order: order.map(\.rawValue),
+                let row = RouteComparison(id: product.id, round: round, order: order.map(\.rawValue),
                                      routes: results, maxFrameChannelError: errors[index])
                 print(String(decoding: try encoder.encode(row), as: UTF8.self))
                 fflush(stdout)
