@@ -194,3 +194,15 @@ python3 Experiments/NoGraphicsRenderer/Harness/ETC1S/selector_tables.py \
 Use `--nographics-source /path/to/NoGraphicsAPI` to reuse a local source tree. To measure lookup coverage separately, run the standalone index probe in `lengths` mode on the original Basis source. After each `map` record, stderr contains one `lengths` record per mip with the mip level and counts for code lengths 0 through 31.
 
 [Selector table measurements and library decision](../../../Benchmarks/2026-11-29-m2-max-selector-tables.md)
+
+### ETC1S entropy decoding within one model
+
+With the split decoder enabled, the following comparison reopens one original GLB per request. The three routes are concurrent libktx, a Metal entropy dispatch per ETC1S texture, and a single Metal entropy dispatch over the same model’s ETC1S mip slices. Each GPU route also converts the UASTC normal map. The warm-up compares every uploaded mip against libktx and checks rendered pixels. Three measured rounds rotate route order for every product.
+
+```sh
+build/mapped-release/bin/glb-model-frame compare-entropy \
+  build/furniture-corpus/manifest.json "$HOME/Downloads/_Furniture_abo_glb" > build/within-model-frames.jsonl
+python3 Experiments/NoGraphicsRenderer/Harness/ETC1S/inventory.py "$HOME/Downloads/_Furniture_abo_glb"
+```
+
+[Within-model measurements and corpus inventory](../../../Benchmarks/2026-11-29-m2-max-within-model-entropy.md)

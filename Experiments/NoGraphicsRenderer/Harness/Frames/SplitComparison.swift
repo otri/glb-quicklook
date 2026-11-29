@@ -2,16 +2,18 @@ import Foundation
 import simd
 
 private enum Route: String {
-    case serial, workers, splitCPU, splitMetal, opaqueWorkers, opaqueMetal, stillIndicesMetal
+    case serial, workers, splitCPU, splitMetal, opaqueWorkers, opaqueMetal, stillIndicesMetal, entropyPerTexture, entropyWithinModel
     var mode: ModelBatchMode {
         switch self {
+        case .entropyPerTexture: ModelEntropyPerTexture
+        case .entropyWithinModel: ModelEntropyWithinModel
         case .stillIndicesMetal: ModelBatchStillIndicesMetal
         case .splitCPU: ModelBatchSplitCPU
         case .splitMetal, .opaqueMetal: ModelBatchSplitMetal
         default: ModelBatchLibKTX
         }
     }
-    var ignoreAlpha: Bool { self == .opaqueWorkers || self == .opaqueMetal || self == .stillIndicesMetal }
+    var ignoreAlpha: Bool { self == .opaqueWorkers || self == .opaqueMetal || self == .stillIndicesMetal || self == .entropyPerTexture || self == .entropyWithinModel }
 }
 
 private struct MapSource {
@@ -218,5 +220,57 @@ private func compareIndexRoutes(manifest: URL, root: URL, reference: Route, roun
             print(String(decoding: try encoder.encode(row), as: UTF8.self))
         }
         fflush(stdout)
+    }
+}
+
+private struct EntropyRun: Encodable {
+    let id: String
+    let round: Int
+    let order: [String]
+    let routes: [String: Observation]
+    let maxFrameChannelError: Int
+}
+
+func compareEntropy(manifest: URL, root: URL) throws {
+    let products = try JSONDecoder().decode([Product].self, from: Data(contentsOf: manifest))
+        .filter { $0.cohort == "sample" && $0.lod == 0 && $0.paired }
+    guard !products.isEmpty, model_batch_available(ModelEntropyWithinModel),
+          let gpu = model_create(UInt32(Studio.width), UInt32(Studio.height))
+    else { throw FrameError("Missing products, split decoder or GPU") }
+    defer { model_destroy(gpu) }
+    let routes: [Route] = [.opaqueWorkers, .entropyPerTexture, .entropyWithinModel]
+    var studio = Studio()
+    let direction = simd_normalize(studio.eye)
+    let encoder = JSONEncoder()
+    var errors = [Int](repeating: 0, count: products.count)
+    for round in 0...3 {
+        for i in products.indices {
+            let index = (i + 7 * round) % products.count
+            let product = products[index]
+            studio.eye = direction * product.camera_distance
+            let order = round == 0 ? routes : routes.indices.map { routes[($0 + index + round) % routes.count] }
+            var results = [String: Observation](), reference = [UInt8]()
+            for route in order {
+                guard model_clear_scene(gpu) else { throw FrameError("Scene reset failed") }
+                results[route.rawValue] = try batchFrame(root.appendingPathComponent(product.path), gpu, studio, route,
+                                                         verify: round == 0)
+                if round == 0 {
+                    var pixels = [UInt8](repeating: 0, count: Studio.width * Studio.height * 4)
+                    guard model_readback(gpu, &pixels) else { throw FrameError("Frame readback failed") }
+                    if route == .opaqueWorkers { reference = pixels }
+                    else {
+                        let delta = zip(reference, pixels).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+                        guard delta <= 1 else { throw FrameError("Frame mismatch for \(product.id): \(delta)") }
+                        errors[index] = max(delta, errors[index])
+                    }
+                }
+            }
+            if round > 0 {
+                let row = EntropyRun(id: product.id, round: round, order: order.map(\.rawValue),
+                                     routes: results, maxFrameChannelError: errors[index])
+                print(String(decoding: try encoder.encode(row), as: UTF8.self))
+                fflush(stdout)
+            }
+        }
     }
 }

@@ -1,4 +1,12 @@
 if(EXISTS "${KTX}/libktx.a")
+    set(ETC1S_BASIS_SOURCE "" CACHE PATH "Optional KTX-Software v4.2.1 lib/basisu/transcoder directory for the split experiment")
+    if(ETC1S_BASIS_SOURCE)
+        set(entropy_air entropy.air)
+        add_custom_command(OUTPUT ${entropy_air}
+            COMMAND "${XCRUN}" -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0
+                -c "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/ETC1S/Entropy.metal" -o ${entropy_air}
+            DEPENDS NoGraphics/ETC1S/Entropy.metal NoGraphics/ETC1S/SliceJob.h VERBATIM)
+    endif()
     add_custom_command(OUTPUT model_shader.h
         COMMAND "${XCRUN}" -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0
             -c "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/Model.metal" -o model.air
@@ -6,9 +14,9 @@ if(EXISTS "${KTX}/libktx.a")
             -c "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/UASTC/Transcode.metal" -o transcode.air
         COMMAND "${XCRUN}" -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0
             -c "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/ETC1S/Pack.metal" -o etc.air
-        COMMAND "${XCRUN}" -sdk macosx metallib model.air transcode.air etc.air -o model.metallib
+        COMMAND "${XCRUN}" -sdk macosx metallib model.air transcode.air etc.air ${entropy_air} -o model.metallib
         COMMAND "${XXD}" -i -n model_shader model.metallib model_shader.h
-        BYPRODUCTS model.air transcode.air etc.air model.metallib DEPENDS NoGraphics/ETC1S/Pack.metal NoGraphics/Model.metal Shaders/StudioLighting.metalh NoGraphics/UASTC/Transcode.metal VERBATIM)
+        BYPRODUCTS model.air transcode.air etc.air model.metallib DEPENDS ${entropy_air} NoGraphics/ETC1S/Pack.metal NoGraphics/Model.metal Shaders/StudioLighting.metalh NoGraphics/UASTC/Transcode.metal VERBATIM)
     # Compile the model experiment against a private, reproducibly patched copy.
     # FetchContent's pinned checkout can be shared or read-only.
     set(LOCAL_METAL "${CMAKE_CURRENT_BINARY_DIR}/model-metal")
@@ -26,7 +34,6 @@ if(EXISTS "${KTX}/libktx.a")
     target_compile_features(model_metal PUBLIC cxx_std_20)
     target_compile_options(model_metal PRIVATE -fno-objc-arc -fno-exceptions -fno-rtti)
     add_library(model_gpu STATIC NoGraphics/ModelGPU.cpp model_shader.h)
-    set(ETC1S_BASIS_SOURCE "" CACHE PATH "Optional KTX-Software v4.2.1 lib/basisu/transcoder directory for the split experiment")
     if(ETC1S_BASIS_SOURCE)
         add_library(split_decoder OBJECT NoGraphics/ETC1S/Split.cpp NoGraphics/ETC1S/IndexDecoder.cpp)
         target_compile_features(split_decoder PRIVATE cxx_std_20)

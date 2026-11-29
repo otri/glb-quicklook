@@ -1,4 +1,5 @@
 #pragma once
+#include "SliceJob.h"
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -17,6 +18,12 @@ struct SplitETC1S {
     double tablesMS{}, indicesMS{}, largestMipMS{};
 };
 
+struct EncodedETC1S {
+    SliceTables tables{};
+    std::vector<uint32_t> data;
+    std::vector<SliceJob> jobs;
+};
+
 // Caller has validated the KTX2 image as a single 2D ETC1S texture with libktx.
 bool recoverETC1S(const uint8_t *bytes, size_t length, uint32_t width, uint32_t height,
-                  uint32_t levels, SplitETC1S &result, bool specialize);
+                  uint32_t levels, SplitETC1S &result, bool specialize, EncodedETC1S *encoded = nullptr);

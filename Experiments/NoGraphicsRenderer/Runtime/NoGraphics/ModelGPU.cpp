@@ -61,7 +61,10 @@ struct ModelGPU {
     gpu::TimelineSemaphore *timeline{};
     gpu::TextureDescriptorHeap *descriptors{};
     gpu::RenderView *colorView{}, *depthView{};
-    gpu::PSO *pipeline{}, *compute{}, *packETC{};
+    gpu::PSO *pipeline{}, *compute{}, *packETC{}, *entropy{};
+    gpu::GpuHeap entropyJobs{};
+    std::vector<uint32_t> entropyDispatchSizes;
+    uint32_t entropyJobCount{};
     gpu::GpuHeap vertices{}, indices{}, root{};
     gpu::GpuHeap file{};
     Draw draw{};
@@ -80,6 +83,8 @@ struct ModelGPU {
         gpu::destroy_pso(pipeline);
         gpu::destroy_pso(compute);
         gpu::destroy_pso(packETC);
+        gpu::destroy_pso(entropy);
+        gpu::destroy_gpu_heap(entropyJobs);
         gpu::destroy_texture_descriptor_heap(descriptors);
         gpu::destroy_render_view(colorView);
         gpu::destroy_render_view(depthView);
@@ -128,6 +133,10 @@ ModelGPU *model_create(uint32_t width, uint32_t height) {
 
 bool model_clear_scene(ModelGPU *g) {
     gpu::reset_command_pool(g->pool);
+    gpu::destroy_gpu_heap(g->entropyJobs);
+    g->entropyJobs = {};
+    g->entropyDispatchSizes.clear();
+    g->entropyJobCount = 0;
     gpu::destroy_texture_descriptor_heap(g->descriptors);
     for (auto &image : g->images) {
         image.release();
@@ -208,6 +217,7 @@ using Milliseconds = std::chrono::duration<double, std::milli>;
 struct PreparedImage {
     ktxTexture2 *raw{};
     SplitETC1S split;
+    EncodedETC1S encoded;
     gpu::Format format{};
     bool compute{}, metalPack{};
     ModelUploadInfo info{};
@@ -275,7 +285,8 @@ bool prepareImage(PreparedImage &p, const ModelTextureSource &src, bool astc, bo
     if (split) {
 #if MODEL_SPLIT_ETC1S
         if (!recoverETC1S(bytes, length, raw->baseWidth, raw->baseHeight, raw->numLevels, p.split,
-                          mode == ModelBatchStillIndicesMetal)) return false;
+                          mode == ModelBatchStillIndicesMetal,
+                          (mode == ModelEntropyPerTexture || mode == ModelEntropyWithinModel) ? &p.encoded : nullptr)) return false;
 #else
         return false;
 #endif
@@ -284,7 +295,7 @@ bool prepareImage(PreparedImage &p, const ModelTextureSource &src, bool astc, bo
     p.format = format;
     p.metalPack = split && (mode == ModelBatchSplitMetal || mode == ModelBatchStillIndicesMetal);
     p.info.format = etc ? ModelETC2RGB : (astc ? ModelASTC4x4 : ModelRGBA8);
-    if (compute || p.metalPack) p.info.converter = ModelMetal;
+    if (compute || p.metalPack || !p.encoded.jobs.empty()) p.info.converter = ModelMetal;
     else if (split) p.info.converter = ModelSplitCPU;
     else p.info.converter = transcode ? ModelLibKTX : ModelNative;
     p.info.width = raw->baseWidth;
@@ -304,7 +315,8 @@ bool prepareImage(PreparedImage &p, const ModelTextureSource &src, bool astc, bo
 bool stageImage(ModelGPU *g, uint32_t slot, PreparedImage &p, ModelUploadInfo *info) {
     Image &image = g->images[slot];
     if (image.texture || !gpu::supports_texture_format(g->device, p.format, sampleUsage)) return false;
-    const bool compute = p.compute, split = p.split.words != nullptr;
+    const bool entropy = !p.encoded.jobs.empty();
+    const bool compute = p.compute, split = p.split.words != nullptr || entropy;
     const auto format = p.format;
     auto raw = p.raw;
     auto stamp = [info] { return info ? Clock::now() : Clock::time_point{}; };
@@ -337,6 +349,19 @@ bool stageImage(ModelGPU *g, uint32_t slot, PreparedImage &p, ModelUploadInfo *i
             previousEnd = mip.offset + mip.size;
         }
     }
+    if (entropy) {
+        if (!g->entropy) g->entropy = gpu::create_compute_pso(g->device,
+            {{model_shader, model_shader_len}, "decodeETC1SSlices", {32, 1, 1}});
+        size_t bytes = p.encoded.data.size() * sizeof(uint32_t);
+        image.computeRoot = gpu::create_gpu_heap(g->device, bytes);
+        if (!g->entropy || !image.computeRoot.range.cpu) return false;
+        std::memcpy(image.computeRoot.range.cpu, p.encoded.data.data(), bytes);
+        for (size_t i = 0; i < p.encoded.jobs.size(); ++i) {
+            auto &job = p.encoded.jobs[i];
+            job.data = reinterpret_cast<const uint32_t *>(image.computeRoot.range.gpu);
+            job.output = reinterpret_cast<uint32_t *>(image.staging.range.gpu + image.mips[i].offset);
+        }
+    }
     struct ETCBatch { void *output, *indices, *endpoints, *selectors; uint32_t count; };
     if (p.metalPack) {
         if (p.split.endpointOffset != total / 8) return false;
@@ -355,6 +380,7 @@ bool stageImage(ModelGPU *g, uint32_t slot, PreparedImage &p, ModelUploadInfo *i
         image.blockCount = batch.count;
     }
     for (uint32_t level = 0; level < raw->numLevels; ++level) {
+        if (entropy) continue;
         if (split) {
             const auto &mip = image.mips[level];
             if (p.split.mipOffsets[level] != mip.offset / 8) return false;
@@ -417,7 +443,8 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
 bool model_batch_available(ModelBatchMode mode) {
     if (mode == ModelBatchLibKTX) return true;
 #if MODEL_SPLIT_ETC1S
-    return mode == ModelBatchSplitCPU || mode == ModelBatchSplitMetal || mode == ModelBatchStillIndicesMetal;
+    return mode == ModelBatchSplitCPU || mode == ModelBatchSplitMetal || mode == ModelBatchStillIndicesMetal ||
+           mode == ModelEntropyPerTexture || mode == ModelEntropyWithinModel;
 #else
     return false;
 #endif
@@ -450,6 +477,22 @@ bool model_image_batch(ModelGPU *g, const ModelTextureSource *sources, uint32_t 
             timings[i].largestMipMS = p.split.largestMipMS;
         }
     }
+    std::vector<SliceJob> jobs;
+    std::vector<uint32_t> sizes;
+    for (const auto &p : work.prepared) {
+        if (p.encoded.jobs.empty()) continue;
+        sizes.push_back(uint32_t(p.encoded.jobs.size()));
+        jobs.insert(jobs.end(), p.encoded.jobs.begin(), p.encoded.jobs.end());
+    }
+    if (!jobs.empty()) {
+        size_t bytes = jobs.size() * sizeof(SliceJob);
+        g->entropyJobs = gpu::create_gpu_heap(g->device, bytes);
+        if (!g->entropyJobs.range.cpu) return false;
+        std::memcpy(g->entropyJobs.range.cpu, jobs.data(), bytes);
+        if (mode == ModelEntropyWithinModel) sizes = {uint32_t(jobs.size())};
+        g->entropyDispatchSizes = std::move(sizes);
+        g->entropyJobCount = uint32_t(jobs.size());
+    }
     return true;
 }
 
@@ -463,6 +506,15 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
     if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[0]);
     std::array<uint64, 2> packTicks{};
     bool dispatched = false;
+    if (!g->entropyDispatchSizes.empty()) {
+        gpu::bind_pso(cmd, g->entropy);
+        size_t first = 0;
+        for (auto count : g->entropyDispatchSizes) {
+            gpu::dispatch(cmd, g->entropyJobs.range.gpu + first * sizeof(SliceJob), {count, 1, 1});
+            first += count;
+        }
+        dispatched = true;
+    }
     for (auto *pipeline : {g->packETC, g->compute}) {
         if (!pipeline) continue;
         bool bound = false;
@@ -503,6 +555,11 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
     gpu::end_render_pass(cmd);
     if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[3]);
     g->complete(cmd);
+    if (g->entropyJobs.range.cpu) {
+        const auto *jobs = reinterpret_cast<const SliceJob *>(g->entropyJobs.range.cpu);
+        for (uint32_t i = 0; i < g->entropyJobCount; ++i)
+            if (!jobs[i].success) return false;
+    }
     if (packMS) {
         gpu::read_timestamps(g->pool);
         if (!packTicks[0] || packTicks[1] < packTicks[0]) return false;
