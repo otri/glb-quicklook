@@ -1,6 +1,6 @@
 #include <metal_stdlib>
 using namespace metal;
-#include "../StudioLighting.metalh"
+#include "../Shaders/StudioLighting.metalh"
 
 struct Params {
     float4x4 clip;

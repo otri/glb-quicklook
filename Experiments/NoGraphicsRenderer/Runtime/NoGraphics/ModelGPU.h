@@ -17,6 +17,19 @@ typedef struct {
     simd_uint4 slots;    // base color, metallic/roughness, normal, diagnostic mode
 } ModelMaterial;
 
+typedef enum { ModelRGBA8, ModelASTC4x4, ModelETC2RGB } ModelImageFormat;
+typedef enum { ModelNative, ModelLibKTX, ModelMetal } ModelConverter;
+typedef struct {
+    ModelImageFormat format;
+    ModelConverter converter;
+    uint32_t levels;
+    size_t payloadBytes, stagingBytes;
+    double loadMS, transcodeMS, stageMS;
+} ModelUploadInfo;
+typedef struct {
+    double computeMS, uploadMS, drawMS;
+} ModelDrawTimes;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,6 +39,13 @@ bool model_geometry(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
                     const uint32_t *indices, uint32_t indexCount);
 bool model_image(ModelGPU *gpu, uint32_t slot, const uint8_t *bytes, size_t length, bool srgb, bool astc, bool gpuUASTC, bool preferETC);
 bool model_draw(ModelGPU *gpu, const ModelMaterial *material, simd_float4 background);
+// Optional instrumentation for clients that collect upload and GPU timings.
+bool model_image_with_info(ModelGPU *gpu, uint32_t slot, const uint8_t *bytes, size_t length,
+                           bool srgb, bool astc, bool gpuUASTC, bool preferETC, ModelUploadInfo *info);
+bool model_draw_with_timestamps(ModelGPU *gpu, const ModelMaterial *material, simd_float4 background);
+bool model_draw_times(ModelGPU *gpu, ModelDrawTimes *times);
+// Copy one uploaded mip in its native pixel format. Length must equal its encoded size.
+bool model_read_mip(ModelGPU *gpu, uint32_t slot, uint32_t level, uint8_t *bytes, size_t length);
 bool model_readback(ModelGPU *gpu, uint8_t *rgba);
 #ifdef __cplusplus
 }

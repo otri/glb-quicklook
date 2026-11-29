@@ -1,0 +1,43 @@
+if(EXISTS "${KTX}/libktx.a")
+    add_custom_command(OUTPUT model_shader.h
+        COMMAND "${XCRUN}" -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0
+            -c "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/Model.metal" -o model.air
+        COMMAND "${XCRUN}" -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0
+            -c "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/UASTC/Transcode.metal" -o transcode.air
+        COMMAND "${XCRUN}" -sdk macosx metallib model.air transcode.air -o model.metallib
+        COMMAND "${XXD}" -i -n model_shader model.metallib model_shader.h
+        BYPRODUCTS model.air transcode.air model.metallib DEPENDS NoGraphics/Model.metal Shaders/StudioLighting.metalh NoGraphics/UASTC/Transcode.metal VERBATIM)
+    # Compile the model experiment against a private, reproducibly patched copy.
+    # FetchContent's pinned checkout can be shared or read-only.
+    set(LOCAL_METAL "${CMAKE_CURRENT_BINARY_DIR}/model-metal")
+    foreach(path include/NoGraphicsAPI/NoGraphicsAPI.hpp src/NoGraphicsAPIMetal.mm)
+        configure_file("${nographicsapi_SOURCE_DIR}/${path}" "${LOCAL_METAL}/${path}" COPYONLY)
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS NoGraphics/etc2-metal.patch)
+    find_program(PATCH patch REQUIRED)
+    execute_process(COMMAND "${PATCH}" -s -f -p1 -i "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/etc2-metal.patch"
+                    WORKING_DIRECTORY "${LOCAL_METAL}" COMMAND_ERROR_IS_FATAL ANY)
+    add_library(model_metal STATIC "${LOCAL_METAL}/src/NoGraphicsAPIMetal.mm")
+    target_include_directories(model_metal PUBLIC "${LOCAL_METAL}/include" "${nographicsapi_SOURCE_DIR}/include"
+                               PRIVATE "${nographicsapi_SOURCE_DIR}/src")
+    set_target_properties(model_metal PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
+    target_compile_features(model_metal PUBLIC cxx_std_20)
+    target_compile_options(model_metal PRIVATE -fno-objc-arc -fno-exceptions -fno-rtti)
+    add_library(model_gpu STATIC NoGraphics/ModelGPU.cpp model_shader.h)
+    target_include_directories(model_gpu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${KTX}/Headers")
+    target_link_libraries(model_metal PRIVATE "-framework Metal" "-framework Foundation" "-framework QuartzCore")
+    target_link_libraries(model_gpu PRIVATE model_metal "${KTX}/libktx.a")
+endif()
+
+add_custom_command(OUTPUT "${RENDERER_BIN}/furniture.metallib"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${RENDERER_BIN}"
+    COMMAND "${XCRUN}" -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0
+        -c "${CMAKE_CURRENT_SOURCE_DIR}/PreparedMetal/Furniture.metal" -o furniture.air
+    COMMAND "${XCRUN}" -sdk macosx metallib furniture.air -o "${RENDERER_BIN}/furniture.metallib"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/PreparedMetal/Furniture.metal" Shaders/StudioLighting.metalh BYPRODUCTS furniture.air VERBATIM)
+add_custom_command(OUTPUT libPreparedMetal.a PreparedMetal.swiftmodule
+    COMMAND "${XCRUN}" -sdk macosx swiftc -O -target arm64-apple-macos26.0 -parse-as-library
+        -module-name PreparedMetal -emit-module -emit-module-path PreparedMetal.swiftmodule
+        -emit-library -static "${CMAKE_CURRENT_SOURCE_DIR}/PreparedMetal/Renderer.swift" -o libPreparedMetal.a
+    DEPENDS PreparedMetal/Renderer.swift VERBATIM)
+add_custom_target(prepared_metal ALL DEPENDS libPreparedMetal.a PreparedMetal.swiftmodule "${RENDERER_BIN}/furniture.metallib")

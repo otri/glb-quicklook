@@ -1,0 +1,46 @@
+add_custom_command(OUTPUT packed_shader.h
+    COMMAND "${XCRUN}" -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0
+        -c "${CMAKE_CURRENT_SOURCE_DIR}/Probe/PackedMaterial.metal" -o packed.air
+    COMMAND "${XCRUN}" -sdk macosx metallib packed.air -o packed.metallib
+    COMMAND "${XXD}" -i -n packed_shader packed.metallib packed_shader.h
+    BYPRODUCTS packed.air packed.metallib
+    DEPENDS Probe/PackedMaterial.metal VERBATIM)
+add_executable(glb-renderer-probe Probe/Probe.cpp packed_shader.h)
+target_include_directories(glb-renderer-probe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(glb-renderer-probe PRIVATE NoGraphicsAPI::NoGraphicsAPI)
+set_target_properties(glb-renderer-probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+add_test(NAME packed-material-readback COMMAND glb-renderer-probe)
+set_tests_properties(packed-material-readback PROPERTIES TIMEOUT 30)
+
+if(TARGET model_gpu AND EXISTS "${VENDOR}/GLTFKit2.framework")
+    add_library(frame_diagnostics STATIC Frames/FrameDiagnostics.cpp)
+    target_link_libraries(frame_diagnostics PRIVATE model_gpu)
+    target_include_directories(frame_diagnostics PRIVATE "${KTX}/Headers")
+    set(SWIFT_SOURCES Frames/ModelCLI.swift Frames/RealityFrame.swift
+        "${REPO}/Shared/GLBPreflight.swift" "${REPO}/Shared/ModelLoadBudget.swift"
+        "${REPO}/Shared/ModelLoader.swift" "${REPO}/Shared/EntitySanitizer.swift" "${REPO}/Shared/EntityFraming.swift"
+        "${REPO}/ThirdParty/GLTFKit2/GLTFRealityKit.swift" "${REPO}/ThirdParty/GLTFKit2/GLTFAnimationHelpers.swift")
+    list(TRANSFORM SWIFT_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" REGEX "^[^/]")
+    add_custom_command(OUTPUT "${RENDERER_BIN}/glb-model-frame"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${RENDERER_BIN}"
+        COMMAND "${XCRUN}" -sdk macosx swiftc -O -target arm64-apple-macos26.0 -parse-as-library
+            -import-objc-header "${CMAKE_CURRENT_SOURCE_DIR}/Frames/FrameDiagnostics.h" -I "${RUNTIME_SOURCE}/NoGraphics"
+            -F "${VENDOR}" -Xlinker -rpath -Xlinker "${VENDOR}" -framework GLTFKit2
+            ${SWIFT_SOURCES} $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
+            -lc++ -framework Metal -framework QuartzCore -o "${RENDERER_BIN}/glb-model-frame"
+        DEPENDS ${SWIFT_SOURCES} Frames/FrameDiagnostics.h "${RUNTIME_SOURCE}/NoGraphics/ModelGPU.h" $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
+        VERBATIM)
+    add_custom_target(glb-model-frame DEPENDS "${RENDERER_BIN}/glb-model-frame")
+endif()
+
+add_custom_command(OUTPUT "${RENDERER_BIN}/furniture-render"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${RENDERER_BIN}"
+    COMMAND "${XCRUN}" -sdk macosx swiftc -O -parse-as-library -target arm64-apple-macos26.0
+        -I "${RUNTIME_BUILD}" "${CMAKE_CURRENT_SOURCE_DIR}/Furniture/CorpusCLI.swift"
+        "${RUNTIME_BUILD}/libPreparedMetal.a" -o "${RENDERER_BIN}/furniture-render"
+    DEPENDS Furniture/CorpusCLI.swift prepared_metal "${RUNTIME_BUILD}/libPreparedMetal.a"
+        "${RUNTIME_BUILD}/PreparedMetal.swiftmodule" VERBATIM)
+add_custom_target(furniture-render DEPENDS "${RENDERER_BIN}/furniture-render")
+if(TARGET furniture_blocks)
+    add_custom_target(furniture-corpus DEPENDS furniture_blocks furniture-render)
+endif()

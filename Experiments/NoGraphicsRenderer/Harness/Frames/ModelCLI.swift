@@ -132,6 +132,7 @@ private func renderModel(_ url: URL, mode: String, diagnostic: UInt32, studio: S
     clock.mark("geometry")
     var slots = SIMD4<UInt32>(0, 0, 0, diagnostic)
     var cache = [ImageKey: UInt32]()
+    var mipChecks: [() -> Bool] = []
     for (role, info) in [base, mr, normal].enumerated() {
         try Task.checkCancellation()
         guard info.texCoord == 0, info.transform == nil, let image = info.texture.basisUSource,
@@ -146,10 +147,17 @@ private func renderModel(_ url: URL, mode: String, diagnostic: UInt32, studio: S
         let key = ImageKey(id: ObjectIdentifier(image), srgb: role == 0)
         if let existing = cache[key] { slots[role] = existing; continue }
         let slot = UInt32(cache.count)
+        var upload = ModelUploadInfo()
         let ok = bytes.withUnsafeBytes { raw in
-            model_image(gpu, slot, raw.bindMemory(to: UInt8.self).baseAddress! + view.offset, view.length, key.srgb, mode != "rgba8", mode.hasSuffix("hybrid"), mode.hasPrefix("etc-"))
+            model_image_with_info(gpu, slot, raw.bindMemory(to: UInt8.self).baseAddress! + view.offset, view.length, key.srgb, mode != "rgba8", mode.hasSuffix("hybrid"), mode.hasPrefix("etc-"), &upload)
         }
         guard ok else { throw FrameError("Texture transcode or staging failed for slot \(slot)") }
+        report_upload(slot, key.srgb, &upload)
+        mipChecks.append { [upload] in
+            bytes.withUnsafeBytes { raw in
+                verify_mips(gpu, slot, raw.bindMemory(to: UInt8.self).baseAddress! + view.offset, view.length, upload)
+            }
+        }
         slots[role] = slot
         cache[key] = slot
     }
@@ -158,9 +166,14 @@ private func renderModel(_ url: URL, mode: String, diagnostic: UInt32, studio: S
                                  keyLight: Studio.key, fillLight: Studio.fill, baseColor: pbr.baseColorFactor,
                                  factors: .init(pbr.roughnessFactor, pbr.metallicFactor, normal.scale, 0), slots: slots)
     try Task.checkCancellation()
-    guard model_draw(gpu, &bindings, studio.background) else { throw FrameError("Draw failed") }
+    guard model_draw_with_timestamps(gpu, &bindings, studio.background) else { throw FrameError("Draw failed") }
     clock.finish()
     clock.mark("upload_draw_wait")
+    var times = ModelDrawTimes()
+    if model_draw_times(gpu, &times) {
+        print(String(format: "gpu_compute_ms=%.3f gpu_upload_ms=%.3f gpu_draw_ms=%.3f", times.computeMS, times.uploadMS, times.drawMS))
+    }
+    guard mipChecks.allSatisfy({ $0() }) else { throw FrameError("GPU mip verification failed") }
     var rgba = [UInt8](repeating: 0, count: Studio.width * Studio.height * 4)
     guard model_readback(gpu, &rgba) else { throw FrameError("GPU mip or frame readback failed") }
     return rgba

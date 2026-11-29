@@ -1,0 +1,10 @@
+if(EXISTS "${KTX}/libktx.a")
+    set(MESHOPT "${VENDOR}/source/GLTFKit2/deps/meshoptimizer")
+    add_library(furniture_blocks SHARED Blocks.cpp
+        "${MESHOPT}/indexcodec.cpp" "${MESHOPT}/vertexcodec.cpp" "${MESHOPT}/vertexfilter.cpp")
+    target_compile_features(furniture_blocks PRIVATE cxx_std_20)
+    target_compile_options(furniture_blocks PRIVATE -O3)
+    target_include_directories(furniture_blocks PRIVATE "${KTX}/Headers")
+    target_link_libraries(furniture_blocks PRIVATE "${KTX}/libktx.a")
+    set_target_properties(furniture_blocks PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${RENDERER_BIN}")
+endif()

@@ -22,7 +22,7 @@ float4 sampleMap(ulong base, uint slot, float2 uv) {
     return map.sample(s, uv);
 }
 
-#include "StudioLighting.metalh"
+#include "../Shaders/StudioLighting.metalh"
 
 fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buffer(0)]],
                               constant ulong &pool [[buffer(1)]]) {

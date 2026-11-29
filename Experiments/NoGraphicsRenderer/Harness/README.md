@@ -1,0 +1,101 @@
+# Renderer test and benchmark harness
+
+This standalone target exercises the first part of a possible glTF renderer on Apple silicon. It uploads a single RGBA texel, stores the texture at descriptor index 1 and draws a triangle with that index in its GPU-addressed draw arguments. The fragment shader reads green and blue from the same packed image, as a glTF material would for roughness and metallic. The probe checks the rendered center pixel and a background pixel after GPU completion.
+
+The experiment uses the native Metal 4 backend and its root-argument and texture-pool conventions. The generated Metal library is embedded in the executable. [Pinned NoGraphicsAPI source](https://github.com/sebbbi/NoGraphicsAPI/tree/ffd9f2ab6b7442dcfbe0cb0051d84d0edb078d89)
+
+## Run on the MacBook Pro
+
+Use an Apple silicon Mac running macOS 26 or later. Building from source requires Xcode 26 with the Metal compiler, Git, CMake 3.24 or newer, and network access for the pinned dependency. From the repository root:
+
+```sh
+cmake -S Experiments/NoGraphicsRenderer -B build/nographics-renderer -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+cmake --build build/nographics-renderer --target glb-renderer-probe --parallel
+ctest --test-dir build/nographics-renderer --output-on-failure
+```
+
+A prebuilt executable can also run directly on a supported Mac. Success prints `Packed material triangle passed foreground and background readback.`
+
+## First model comparison
+
+The model CLI renders the full-detail ABO sofa to a 768 × 512 sRGB PNG. It uses the shared viewer preflight and budget, GLTFKit2 scene and meshopt decoding, and the existing accessor conversion functions. The standalone Metal renderer owns texture conversion, indexed drawing, depth testing and metallic/roughness shading. The RealityKit mode runs the application's shared loader and renders offscreen with the same camera and two light directions. [M2 Max measurements](../../../Benchmarks/2026-11-29-m2-max-sofa.md)
+
+Build the pinned GLTFKit2 framework first using the [handoff](../HANDOFF.md). Xcode 27 requires an override for the fork's deployment target. For the offline checkout, run from the repository root:
+
+```sh
+mkdir -p build
+printf '%s\n' 'MACOSX_DEPLOYMENT_TARGET = 12.0' > build/renderer-vendor.xcconfig
+XCODE_XCCONFIG_FILE="$PWD/build/renderer-vendor.xcconfig" make vendor GLTFKIT2_LOCAL="$PWD/build/gltfkit2-source"
+cmake -S Experiments/NoGraphicsRenderer -B build/nographics-renderer \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DFETCHCONTENT_SOURCE_DIR_NOGRAPHICSAPI="$PWD/build/nographics-source"
+cmake --build build/nographics-renderer --target glb-model-frame --parallel
+
+frame=build/nographics-renderer/bin/glb-model-frame
+sofa="$HOME/Downloads/_Furniture_abo_glb/objects_ktx2/B07QFP4T8V/B07QFP4T8V.glb"
+mkdir -p build/sofa-frames
+"$frame" etc-hybrid "$sofa" build/sofa-frames/sofa.png
+python3 Experiments/NoGraphicsRenderer/Harness/profile_frames.py "$frame" "$sofa" build/sofa-frames --rounds 24
+```
+
+| Mode | ETC1S RGB maps | UASTC map |
+| --- | --- | --- |
+| `astc` | CPU to ASTC 4×4 | CPU to ASTC 4×4 |
+| `hybrid` | CPU to ASTC 4×4 | Metal compute to ASTC 4×4 |
+| `etc-astc` | CPU to ETC2 RGB | CPU to ASTC 4×4 |
+| `etc-hybrid` | CPU to ETC2 RGB | Metal compute to ASTC 4×4 |
+| `rgba8` | CPU to RGBA8 | CPU to RGBA8 |
+| `realitykit` | GLTFKit2 device policy | GLTFKit2 device policy |
+
+For `KHR_texture_basisu`, libktx loads the encoded image and inflates Zstd where applicable. ETC1-compatible RGB blocks can be sampled by an ETC2 RGB Metal texture. The model target applies a small [format patch](../Runtime/NoGraphics/etc2-metal.patch) to its build copy of the pinned Metal backend. Alpha-bearing inputs use ASTC in the compressed modes. The GPU path stages inflated UASTC blocks, converts them in place, and copies the resulting ASTC blocks into a sampled texture. The shader samples base color as sRGB, reads roughness and metallic from the linear green and blue channels, and reconstructs the normal-map basis from position and UV derivatives.
+
+The CLI expects the sofa's feature set, including one static indexed triangle primitive, UV set zero, repeat addressing and three embedded texture maps. Append `base`, `packed` or `normal` after the output path for diagnostic views. The normal view visualizes the final world-space normal. Each NoGraphicsAPI run checks the uploaded bytes of every mip after the timed frame. In compute modes it also transcodes the UASTC input independently with libktx and compares those reference bytes to the GPU texture readback.
+
+## Furniture corpus comparison
+
+The corpus driver samples 48 full-detail products across six file-size bands, checks the corpus extremes, and measures three lower LODs on matched products. It fits the same camera to each product on both backends. Validation uses a contrasting clear color to compare silhouettes, checks that the complete object fits in frame, and compares the CPU and GPU transcode images. The timed runs use the gray studio background. A full run requires the local CodePawl ABO export, Python 3 and ImageMagick 7.
+
+```sh
+python3 Experiments/NoGraphicsRenderer/Harness/profile_corpus.py \
+  build/nographics-renderer/bin/glb-model-frame \
+  "$HOME/Downloads/_Furniture_abo_glb" build/furniture-corpus
+```
+
+The output directory contains the selection and exclusions in `manifest.json`, per-process timings in `observations.jsonl`, and the rendered PNGs for each product and LOD. [M2 Max corpus results](../../../Benchmarks/2026-11-29-m2-max-corpus.md)
+
+## Warm renderer for the complete furniture library
+
+The `furniture-corpus` target draws every full-detail product in the local ABO export at 768 × 512. It uses native Metal, the pinned meshoptimizer and libktx, and the studio lighting function shared with the NoGraphicsAPI experiment. It supports the corpus’s indexed static geometry, node transforms, multiple primitives, optional material maps, opaque/masked/blended materials, and both mip filters found in the export. It uses the catalog’s fitted camera distance for each product.
+
+Use the same vendor checkout and CMake configuration as the model comparison above. To draw directly from the original GLBs with a warm renderer, run:
+
+```sh
+cmake --build build/nographics-renderer --target furniture-corpus --parallel
+runner=Experiments/NoGraphicsRenderer/Harness/Furniture/corpus.py
+dataset="$HOME/Downloads/_Furniture_abo_glb"
+out=build/whole-furniture
+bin=build/nographics-renderer/bin
+python3 "$runner" stream "$dataset" "$out" --bin "$bin"
+```
+
+The stream uses five preparation workers by default. Each decodes meshopt streams in their original quantized vertex formats, validates index bounds, and transcodes the source KTX2 mips into native ETC2 RGB or ASTC 4×4 blocks. The GPU draws each product as its data becomes available. The stream removes its transient prepared files after readback. `source-frames.jsonl` records source-open through verified pixels, including waiting for the shared renderer.
+
+For repeated browsing or the fastest full sweep, retain the prepared files and reuse them:
+
+```sh
+python3 "$runner" prepare "$dataset" "$out" --bin "$bin"
+python3 "$runner" render "$dataset" "$out" --bin "$bin" --input pipeline
+python3 "$runner" render "$dataset" "$out" --bin "$bin" --input buffered --save-frames
+```
+
+Preparation writes each product atomically and checks its source SHA-256 and camera distance on subsequent preparation runs. The reader takes locally generated prepared files. Run preparation again after changing the source catalog. The prepared geometry and every texture mip occupy about 58.5 GiB for this export. Buffer offsets, image dimensions, and draw ranges are checked when opened.
+
+| Reader | Use |
+| --- | --- |
+| `pipeline` (default) | Sweep a list with one model reading ahead into a second shared Metal buffer while the current model draws. |
+| `buffered` | Open one model on demand using a reusable shared Metal buffer. |
+| `mapped` | Wrap each prepared file with a page-aligned Metal buffer using `mmap` and `bytesNoCopy`. |
+
+Each reader reuses the device, render targets, pipelines, and a bounded pool of compressed destination textures. It loads and uploads every mip for each model. The reported per-model time starts when the reader requests the file and ends after GPU completion, including any queue wait. The overall sweep also includes process initialization, one priming draw, and readback, foreground checks and pixel checksums for every product. Add `--save-frames` to write JPEGs to `frames/` after the timed draw. The per-product log is `frames-<reader>.jsonl` and the elapsed time for the sweep is in `run-<reader>.json`. The experiment runs offscreen on macOS and is separate from the shipping Quick Look extension.
+
+[Full-corpus M2 Max results](../../../Benchmarks/2026-11-29-m2-max-full-furniture.md)

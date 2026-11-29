@@ -58,7 +58,7 @@ Apple M2 Max, 64 GiB unified memory, AC power, macOS 27.0.1, Xcode 27.0, arm64 R
 
 1,656 measured processes ran serially after screening. Each round shuffled product/LOD order and rotated mode order within each product. The timer spans first file access through GPU completion. PNG encoding and mip verification occur afterward. This protocol measures offscreen first frames on one machine. Filesystem cold starts, Finder extension launch, interactive frame rate and a wider corpus of material features remain separate measurements.
 
-[Run the benchmark](../Experiments/NoGraphicsRenderer/README.md#furniture-corpus-comparison) · [Selection, exclusions, validation and per-process measurements](2026-11-29-m2-max-corpus.json.gz) · [CodePawl ABO GLB dataset, derived from Amazon Berkeley Objects, CC BY 4.0](https://huggingface.co/datasets/codepawl/abo-glb)
+[Run the benchmark](../Experiments/NoGraphicsRenderer/Harness/README.md#furniture-corpus-comparison) · [Selection, exclusions, validation and per-process measurements](2026-11-29-m2-max-corpus.json.gz) · [CodePawl ABO GLB dataset, derived from Amazon Berkeley Objects, CC BY 4.0](https://huggingface.co/datasets/codepawl/abo-glb)
 
 ## Full-detail results by product
 

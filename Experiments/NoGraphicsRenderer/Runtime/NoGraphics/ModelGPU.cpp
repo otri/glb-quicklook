@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cstdio>
 #include <chrono>
 #include <cstring>
 #include <memory>
@@ -18,7 +17,6 @@ struct Image {
     gpu::TextureHeap heap{};
     gpu::Texture *texture{};
     gpu::GpuHeap staging{}, computeRoot{};
-    ktxTexture2 *reference{}; // Held only for independent verification after the timed frame.
     struct Mip { size_t offset, size, pitch; };
     std::vector<Mip> mips;
 
@@ -34,16 +32,13 @@ struct Image {
         gpu::destroy_texture_heap(heap);
         gpu::destroy_gpu_heap(staging);
         gpu::destroy_gpu_heap(computeRoot);
-        if (reference) ktxTexture_Destroy(ktxTexture(reference));
     }
 };
 
 struct Draw { ModelMaterial material; void *vertices; };
 static_assert(sizeof(ModelVertex) == 48 && offsetof(Draw, vertices) == 160);
 bool ktxOK(KTX_error_code error) {
-    if (error == KTX_SUCCESS) return true;
-    std::fprintf(stderr, "KTX2: %s\n", ktxErrorString(error));
-    return false;
+    return error == KTX_SUCCESS;
 }
 }
 
@@ -58,6 +53,7 @@ struct ModelGPU {
     uint32_t width{}, height{}, indexCount{};
     uint64_t serial{};
     std::array<uint64, 4> timestamps{};
+    bool hasTimestamps{};
     Image color, depth;
     std::array<Image, 3> images;
 
@@ -125,11 +121,17 @@ bool model_geometry(ModelGPU *g, const ModelVertex *vertices, uint32_t count,
 }
 
 bool model_image(ModelGPU *g, uint32_t slot, const uint8_t *bytes, size_t length, bool srgb, bool astc, bool gpuUASTC, bool preferETC) {
+    return model_image_with_info(g, slot, bytes, length, srgb, astc, gpuUASTC, preferETC, nullptr);
+}
+
+bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, size_t length, bool srgb,
+                           bool astc, bool gpuUASTC, bool preferETC, ModelUploadInfo *info) {
     if (slot >= g->images.size()) return false;
     Image &image = g->images[slot];
     if (image.texture) return false;
     using Clock = std::chrono::steady_clock;
-    auto start = Clock::now();
+    auto stamp = [info] { return info ? Clock::now() : Clock::time_point{}; };
+    auto start = stamp();
     ktxTexture2 *raw{};
     if (!ktxOK(ktxTexture2_CreateFromMemory(bytes, length, KTX_TEXTURE_CREATE_NO_FLAGS, &raw))) return false;
     auto destroy = [](ktxTexture2 *image) { ktxTexture_Destroy(ktxTexture(image)); };
@@ -161,11 +163,11 @@ bool model_image(ModelGPU *g, uint32_t slot, const uint8_t *bytes, size_t length
     }
     if (ktxTexture_GetDataSizeUncompressed(ktxTexture(raw)) > inflatedLimit) return false;
     if (!ktxOK(ktxTexture_LoadImageData(ktxTexture(raw), nullptr, 0))) return false;
-    auto loaded = Clock::now();
+    auto loaded = stamp();
     auto target = etc ? KTX_TTF_ETC1_RGB : (astc ? KTX_TTF_ASTC_4x4_RGBA : KTX_TTF_RGBA32);
     if (transcode && !compute && !ktxOK(ktxTexture2_TranscodeBasis(raw, target, 0))) return false;
     const auto layout = gpu::get_texture_format_info(format);
-    auto transcoded = Clock::now();
+    auto transcoded = stamp();
     size_t total = 0, payload = 0;
     for (uint32_t level = 0; level < raw->numLevels; ++level) {
         const size_t pitch = compute ? ((std::max(1u, raw->baseWidth >> level) + 3) / 4) * 16
@@ -206,23 +208,25 @@ bool model_image(ModelGPU *g, uint32_t slot, const uint8_t *bytes, size_t length
         image.computeRoot = gpu::create_gpu_heap(g->device, sizeof(batch));
         if (!g->compute || !image.computeRoot.range.cpu) return false;
         std::memcpy(image.computeRoot.range.cpu, &batch, sizeof(batch));
-        image.reference = owner.release();
     }
     gpu::write_texture_descriptor(g->descriptors, slot, image.texture, gpu::TextureDescriptorType::sampled);
-    std::printf("image slot=%u converter=%s format=%s_%s levels=%u payload_bytes=%zu staging_bytes=%zu load_ms=%.3f transcode_ms=%.3f stage_ms=%.3f\n",
-                slot, compute ? "metal" : (transcode ? "libktx" : "native"), etc ? "etc2rgb" : (astc ? "astc4x4" : "rgba8"), srgb ? "srgb" : "linear", raw->numLevels, payload, total,
-                std::chrono::duration<double, std::milli>(loaded-start).count(),
-                std::chrono::duration<double, std::milli>(transcoded-loaded).count(),
-                std::chrono::duration<double, std::milli>(Clock::now()-transcoded).count());
+    if (info) {
+        using Milliseconds = std::chrono::duration<double, std::milli>;
+        *info = {etc ? ModelETC2RGB : (astc ? ModelASTC4x4 : ModelRGBA8),
+                 compute ? ModelMetal : (transcode ? ModelLibKTX : ModelNative),
+                 raw->numLevels, payload, total, Milliseconds(loaded-start).count(),
+                 Milliseconds(transcoded-loaded).count(), Milliseconds(stamp()-transcoded).count()};
+    }
     return true;
 }
 
-bool model_draw(ModelGPU *g, const ModelMaterial *material, simd_float4 background) {
+static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 background, bool timestamp) {
+    g->hasTimestamps = false;
     const Draw draw{*material, g->vertices.range.gpu};
     std::memcpy(g->root.range.cpu, &draw, sizeof(draw));
     auto *cmd = gpu::begin_commands(g->pool);
     if (!cmd) return false;
-    gpu::write_timestamp(cmd, &g->timestamps[0]);
+    if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[0]);
     if (g->compute) {
         gpu::bind_pso(cmd, g->compute);
         for (const auto &image : g->images) {
@@ -232,7 +236,7 @@ bool model_draw(ModelGPU *g, const ModelMaterial *material, simd_float4 backgrou
         }
         gpu::barrier(cmd, gpu::Stage::compute, gpu::Access::shader_write, gpu::Stage::transfer, gpu::Access::transfer_read);
     }
-    gpu::write_timestamp(cmd, &g->timestamps[1]);
+    if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[1]);
     for (const auto &image : g->images) {
         if (!image.texture) continue;
         gpu::initialize_texture(cmd, image.texture);
@@ -243,7 +247,7 @@ bool model_draw(ModelGPU *g, const ModelMaterial *material, simd_float4 backgrou
         }
     }
     gpu::barrier(cmd, gpu::Stage::transfer, gpu::Access::transfer_write, gpu::Stage::fragment, gpu::Access::shader_read);
-    gpu::write_timestamp(cmd, &g->timestamps[2]);
+    if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[2]);
     gpu::initialize_texture(cmd, g->color.texture);
     gpu::initialize_texture(cmd, g->depth.texture);
     gpu::set_texture_descriptor_heap(cmd, g->descriptors);
@@ -253,64 +257,53 @@ bool model_draw(ModelGPU *g, const ModelMaterial *material, simd_float4 backgrou
     gpu::set_depth_stencil(cmd, {.depth_test = true, .depth_write = true});
     gpu::draw_indexed(cmd, g->root.range.gpu, gpu::gpu_range(g->indices), gpu::IndexType::uint32, g->indexCount);
     gpu::end_render_pass(cmd);
-    gpu::write_timestamp(cmd, &g->timestamps[3]);
+    if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[3]);
     g->complete(cmd);
+    g->hasTimestamps = timestamp;
     return true;
 }
 
-bool model_readback(ModelGPU *g, uint8_t *rgba) {
+bool model_draw(ModelGPU *g, const ModelMaterial *material, simd_float4 background) {
+    return drawModel(g, material, background, false);
+}
+
+bool model_draw_with_timestamps(ModelGPU *g, const ModelMaterial *material, simd_float4 background) {
+    return drawModel(g, material, background, true);
+}
+
+bool model_draw_times(ModelGPU *g, ModelDrawTimes *times) {
+    if (!g->hasTimestamps) return false;
     gpu::read_timestamps(g->pool);
     const auto &t = g->timestamps;
+    if (!t[0] || !std::is_sorted(t.begin(), t.end())) return false;
     const double ms = gpu::get_device_caps(g->device).timestamp_period_ns / 1e6;
-    if (t[0] && std::is_sorted(t.begin(), t.end())) {
-        std::printf("gpu_compute_ms=%.3f gpu_upload_ms=%.3f gpu_draw_ms=%.3f\n",
-                    (t[1]-t[0])*ms, (t[2]-t[1])*ms, (t[3]-t[2])*ms);
-    }
-    // After the timed frame, verify every uploaded mip against its CPU payload.
-    size_t frameBytes = size_t(g->width) * g->height * 4;
-    size_t size = frameBytes;
-    for (const auto &image : g->images) size = std::max<size_t>(size, image.staging.range.size);
-    auto buffer = gpu::create_gpu_heap(g->device, size, gpu::MemoryType::readback);
+    *times = {(t[1]-t[0])*ms, (t[2]-t[1])*ms, (t[3]-t[2])*ms};
+    return true;
+}
+
+static bool readTexture(ModelGPU *g, gpu::Texture *texture, uint32_t level, size_t pitch,
+                        uint8_t *bytes, size_t length) {
+    auto buffer = gpu::create_gpu_heap(g->device, length, gpu::MemoryType::readback);
     if (!buffer.range.cpu) return false;
-    bool ok = true;
-    for (const auto &image : g->images) {
-        if (!image.texture) continue;
-        gpu::reset_command_pool(g->pool);
-        auto *cmd = gpu::begin_commands(g->pool);
-        if (!cmd) { ok = false; break; }
-        for (uint32_t i = 0; i < image.mips.size(); ++i) {
-            const auto mip = image.mips[i];
-            gpu::copy_texture_to_memory(cmd, image.texture, {buffer.range.gpu + mip.offset, mip.size},
-                                        {.mip_level = i, .row_pitch_bytes = mip.pitch});
-        }
+    gpu::reset_command_pool(g->pool);
+    auto *cmd = gpu::begin_commands(g->pool);
+    if (cmd) {
+        gpu::copy_texture_to_memory(cmd, texture, gpu::gpu_range(buffer), {.mip_level = level, .row_pitch_bytes = pitch});
         gpu::barrier(cmd, gpu::Stage::transfer, gpu::Access::transfer_write, gpu::Stage::host, gpu::Access::host_read);
         g->complete(cmd);
-        if (image.reference && !ktxOK(ktxTexture2_TranscodeBasis(image.reference, KTX_TTF_ASTC_4x4_RGBA, 0))) { ok = false; break; }
-        for (uint32_t i = 0; i < image.mips.size(); ++i) {
-            auto mip = image.mips[i];
-            const byte *expected = image.staging.range.cpu + mip.offset;
-            if (image.reference) {
-                size_t offset{};
-                if (!ktxOK(ktxTexture_GetImageOffset(ktxTexture(image.reference), i, 0, 0, &offset)) ||
-                    offset > image.reference->dataSize || mip.size > image.reference->dataSize - offset) { ok = false; break; }
-                expected = image.reference->pData + offset;
-            }
-            if (std::memcmp(buffer.range.cpu + mip.offset, expected, mip.size)) {
-                std::fprintf(stderr, "Mip %u differs from reference\n", i);
-                ok = false;
-            }
-        }
-    }
-    if (ok) {
-        gpu::reset_command_pool(g->pool);
-        auto *cmd = gpu::begin_commands(g->pool);
-        if (cmd) {
-            gpu::copy_texture_to_memory(cmd, g->color.texture, gpu::gpu_range(buffer));
-            gpu::barrier(cmd, gpu::Stage::transfer, gpu::Access::transfer_write, gpu::Stage::host, gpu::Access::host_read);
-            g->complete(cmd);
-            std::memcpy(rgba, buffer.range.cpu, frameBytes);
-        } else ok = false;
+        std::memcpy(bytes, buffer.range.cpu, length);
     }
     gpu::destroy_gpu_heap(buffer);
-    return ok;
+    return cmd != nullptr;
+}
+
+bool model_read_mip(ModelGPU *g, uint32_t slot, uint32_t level, uint8_t *bytes, size_t length) {
+    if (slot >= g->images.size()) return false;
+    const auto &image = g->images[slot];
+    if (!image.texture || level >= image.mips.size() || length != image.mips[level].size) return false;
+    return readTexture(g, image.texture, level, image.mips[level].pitch, bytes, length);
+}
+
+bool model_readback(ModelGPU *g, uint8_t *rgba) {
+    return readTexture(g, g->color.texture, 0, 0, rgba, size_t(g->width) * g->height * 4);
 }

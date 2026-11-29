@@ -12,9 +12,9 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from profile_corpus import camera_distance
-from prepare import HEADER, MAGIC, prepare
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from Harness.camera import camera_distance
+from AssetPreparation.prepare import HEADER, MAGIC, prepare
 
 
 def cache_current(source, cache, distance):
