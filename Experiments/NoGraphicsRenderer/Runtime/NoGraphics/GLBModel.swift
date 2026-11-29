@@ -8,52 +8,54 @@ struct GLBModelError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-private func modelNode(_ asset: GLTFAsset) throws -> (GLTFPrimitive, simd_float4x4) {
-    guard let scene = asset.defaultScene else { throw GLBModelError("Missing default scene") }
+// Check features before native parsing in both the viewer and the corpus verifier.
+func checkMaterialSupport(_ doc: [String: Any]) throws {
+    typealias Object = [String: Any]
+    let supported = Set(["KHR_texture_basisu", "KHR_mesh_quantization", "EXT_meshopt_compression", "EXT_texture_webp"])
+    let used = (doc["extensionsUsed"] as? [String] ?? []) + (doc["extensionsRequired"] as? [String] ?? [])
+    guard Set(used).isSubset(of: supported), doc["animations"] == nil, doc["skins"] == nil else {
+        throw GLBModelError("This Metal viewer supports static meshes with core or BasisU materials.")
+    }
+    for mesh in doc["meshes"] as? [Object] ?? [] {
+        for primitive in mesh["primitives"] as? [Object] ?? [] {
+            let attrs = primitive["attributes"] as? Object ?? [:]
+            guard primitive["targets"] == nil, primitive["extensions"] == nil,
+                  Set(attrs.keys).isSubset(of: ["POSITION", "NORMAL", "TEXCOORD_0"]) else {
+                throw GLBModelError("Unsupported vertex attributes or morph targets.")
+            }
+        }
+    }
+    for m in doc["materials"] as? [Object] ?? [] {
+        guard m["extensions"] == nil,
+              (m["emissiveFactor"] as? [Double] ?? []).allSatisfy({ $0 == 0 }) else {
+            throw GLBModelError("This Metal viewer supports non-emissive materials.")
+        }
+    }
+}
+
+private struct MeshPart {
+    let primitive: GLTFPrimitive
+    let world: simd_float4x4
+    let nodeName: String?
+}
+
+private func sceneParts(_ asset: GLTFAsset) throws -> [MeshPart] {
+    guard let scene = asset.defaultScene ?? asset.scenes.first else { throw GLBModelError("Missing model scene.") }
     var nodes = scene.nodes.map { ($0, matrix_identity_float4x4) }
-    var result: (GLTFPrimitive, simd_float4x4)?
+    var parts: [MeshPart] = []
     while let (node, parent) = nodes.popLast() {
         try Task.checkCancellation()
         let world = parent * node.matrix
         nodes += node.childNodes.map { ($0, world) }
         guard let mesh = node.mesh else { continue }
-        guard result == nil, node.skin == nil, mesh.primitives.count == 1, let primitive = mesh.primitives.first,
-              primitive.primitiveType == .triangles else { throw GLBModelError("Expected one static indexed triangle primitive") }
-        result = (primitive, world)
+        guard node.skin == nil else { throw GLBModelError("Skinned meshes are not supported.") }
+        for primitive in mesh.primitives {
+            guard primitive.primitiveType == .triangles else { throw GLBModelError("Expected triangle geometry.") }
+            parts.append(MeshPart(primitive: primitive, world: world, nodeName: node.name))
+        }
     }
-    guard let result else { throw GLBModelError("Scene contains no mesh") }
-    return result
-}
-
-private func prepareGeometry(_ primitive: GLTFPrimitive, world: simd_float4x4, gpu: OpaquePointer,
-                             report: ((UInt32, UInt32, SIMD3<Float>, SIMD3<Float>) -> Void)?) throws {
-    guard let pa = primitive.attribute(forName: "POSITION")?.accessor, let positions = packedFloat3Array(for: pa),
-          let na = primitive.attribute(forName: "NORMAL")?.accessor, let normals = packedFloat3Array(for: na),
-          let ua = primitive.attribute(forName: "TEXCOORD_0")?.accessor, let uv = packedFloat2Array(for: ua),
-          let ia = primitive.indices, let indices = packedUInt32Array(for: ia), indices.count.isMultiple(of: 3),
-          positions.count == normals.count, positions.count == uv.count, !positions.isEmpty,
-          let vertexCount = UInt32(exactly: positions.count), let indexCount = UInt32(exactly: indices.count),
-          indices.allSatisfy({ $0 < vertexCount }) else { throw GLBModelError("Invalid indexed position, normal or UV data") }
-    let normalMatrix = world.inverse.transpose
-    var vertices = [ModelVertex]()
-    vertices.reserveCapacity(positions.count)
-    var lo = SIMD3<Float>(repeating: .infinity), hi = -lo
-    for i in positions.indices {
-        if i.isMultiple(of: 4096) { try Task.checkCancellation() }
-        let p = world * SIMD4(positions[i], 1)
-        let n = simd_normalize((normalMatrix * SIMD4(normals[i], 0)).xyz)
-        guard [p.x,p.y,p.z,n.x,n.y,n.z,uv[i].x,uv[i].y].allSatisfy(\.isFinite)
-        else { throw GLBModelError("Nonfinite transformed vertex") }
-        lo = simd_min(lo, p.xyz)
-        hi = simd_max(hi, p.xyz)
-        vertices.append(ModelVertex(position: p, normal: .init(n, 0), uv: uv[i]))
-    }
-    let frame = framingTransform(center: (hi + lo) * 0.5, extents: hi - lo)
-    for i in vertices.indices {
-        vertices[i].position = .init(vertices[i].position.xyz * frame.scale + frame.translation, 1)
-    }
-    report?(vertexCount, indexCount / 3, lo, hi)
-    guard model_geometry(gpu, vertices, vertexCount, indices, indexCount) else { throw GLBModelError("Geometry allocation failed") }
+    guard !parts.isEmpty else { throw GLBModelError("Scene contains no mesh.") }
+    return parts
 }
 
 private extension SIMD4 where Scalar == Float {
@@ -65,17 +67,18 @@ private struct ImageKey: Hashable {
     let srgb: Bool
 }
 
-/// A validated original GLB with one static triangle primitive and an opaque three-map material.
+/// An original GLB, validated before its native buffers are opened.
 public final class GLBModel {
     private let budget: ModelLoadBudget
-    private let primitive: GLTFPrimitive
-    private let world: simd_float4x4
-    private let pbr: GLTFPBRMetallicRoughnessParams
-    private let maps: [GLTFTextureParams]
+    private let parts: [MeshPart]
+    private static func maps(_ material: GLTFMaterial?) -> [GLTFTextureParams?] {
+        let pbr = material?.metallicRoughness
+        return [pbr?.baseColorTexture, pbr?.metallicRoughnessTexture, material?.normalTexture]
+    }
 
     public convenience init(_ url: URL, preflightComplete: () -> Void = {}) throws {
         let budget = ModelLoadBudget()
-        try GLBPreflight.validate(url: url, budget: budget)
+        try checkMaterialSupport(GLBPreflight.validate(url: url, budget: budget))
         preflightComplete()
         try self.init(validatedURL: url, budget: budget)
     }
@@ -83,50 +86,144 @@ public final class GLBModel {
     init(validatedURL url: URL, budget: ModelLoadBudget) throws {
         self.budget = budget
         try Task.checkCancellation()
-        let asset = try GLTFAsset(url: url)
-        let (primitive, world) = try modelNode(asset)
-        guard let material = primitive.material, let pbr = material.metallicRoughness,
-              let base = pbr.baseColorTexture, let mr = pbr.metallicRoughnessTexture, let normal = material.normalTexture,
-              material.alphaMode == .opaque else { throw GLBModelError("Expected an opaque material with all three KTX2 maps") }
-        self.primitive = primitive
-        self.world = world
-        self.pbr = pbr
-        self.maps = [base, mr, normal]
+        let parts = try sceneParts(GLTFAsset(url: url))
+        self.parts = parts
+        for part in parts {
+            if let ao = part.primitive.material?.occlusionTexture {
+                guard let packed = part.primitive.material?.metallicRoughness?.metallicRoughnessTexture,
+                      ao.texture === packed.texture, ao.texCoord == packed.texCoord, ao.transform == nil else {
+                    throw GLBModelError("The occlusion map must share the metallic-roughness texture and UV set.")
+                }
+            }
+        }
     }
 
-    public func uploadGeometry(to gpu: OpaquePointer,
+    public func uploadGeometry(to gpu: OpaquePointer, rotatingNode: String? = nil,
                                report: ((UInt32, UInt32, SIMD3<Float>, SIMD3<Float>) -> Void)? = nil) throws {
-        try prepareGeometry(primitive, world: world, gpu: gpu, report: report)
+        var vertices: [ModelVertex] = []
+        var indices: [UInt32] = []
+        var low = SIMD3<Float>(repeating: .infinity), high = -low
+        for part in parts {
+            let prim = part.primitive
+            let textured = Self.maps(prim.material).contains { $0 != nil }
+            guard let pa = prim.attribute(forName: "POSITION")?.accessor, pa.sparse == nil,
+                  let positions = packedFloat3Array(for: pa), !positions.isEmpty,
+                  vertices.count + positions.count <= Int(UInt32.max) else { throw GLBModelError("Invalid vertex positions.") }
+            let normal = prim.attribute(forName: "NORMAL")?.accessor
+            let texCoord = prim.attribute(forName: "TEXCOORD_0")?.accessor
+            let normals = normal.flatMap(packedFloat3Array)
+            let coords = texCoord.flatMap { packedFloat2Array(for: $0) }
+            guard normal == nil || (normals?.count == positions.count && normal?.sparse == nil),
+                  texCoord == nil || (coords?.count == positions.count && texCoord?.sparse == nil),
+                  !textured || coords != nil else { throw GLBModelError("Invalid normals or texture coordinates.") }
+            let first = UInt32(vertices.count)
+            if let accessor = prim.indices {
+                guard accessor.sparse == nil, let source = packedUInt32Array(for: accessor), !source.isEmpty,
+                      source.count.isMultiple(of: 3), indices.count + source.count <= Int(UInt32.max) else {
+                    throw GLBModelError("Invalid triangle indices.")
+                }
+                for (i, index) in source.enumerated() {
+                    if i.isMultiple(of: 4096) { try Task.checkCancellation() }
+                    guard index < UInt32(positions.count) else { throw GLBModelError("Index outside the vertex buffer.") }
+                    indices.append(first + index)
+                }
+            } else {
+                guard positions.count.isMultiple(of: 3), indices.count + positions.count <= Int(UInt32.max) else {
+                    throw GLBModelError("Incomplete non-indexed triangles.")
+                }
+                indices.append(contentsOf: first..<(first + UInt32(positions.count)))
+            }
+            let matrix = part.world.inverse.transpose
+            let material = prim.material?.metallicRoughness
+            let color = SIMD4<Float16>(material?.baseColorFactor ?? .one)
+            let surface = SIMD2<Float>(material?.roughnessFactor ?? 1, material?.metallicFactor ?? 1)
+            let rotates: Float = rotatingNode != nil && part.nodeName == rotatingNode ? 1 : 0
+            for i in positions.indices {
+                if i.isMultiple(of: 4096) { try Task.checkCancellation() }
+                let p = part.world * SIMD4(positions[i], 1)
+                let n = normals.map { (matrix * SIMD4($0[i], 0)).xyz } ?? .zero
+                let uv = textured ? coords![i] : surface
+                guard p.x.isFinite, p.y.isFinite, p.z.isFinite, n.x.isFinite, n.y.isFinite,
+                      n.z.isFinite, uv.x.isFinite, uv.y.isFinite else { throw GLBModelError("Nonfinite vertex.") }
+                low = simd_min(low, p.xyz)
+                high = simd_max(high, p.xyz)
+                vertices.append(ModelVertex(position: p, normal: .init(simd_length_squared(n) > 0 ? simd_normalize(n) : .zero, rotates),
+                                            uv: uv, solidColor: color))
+            }
+        }
+        let frame = framingTransform(center: (low + high) * 0.5, extents: high - low)
+        for i in vertices.indices {
+            if i.isMultiple(of: 4096) { try Task.checkCancellation() }
+            vertices[i].position = .init(vertices[i].position.xyz * frame.scale + frame.translation, 1)
+        }
+        report?(UInt32(vertices.count), UInt32(indices.count / 3), low, high)
+        guard model_geometry(gpu, vertices, UInt32(vertices.count), indices, UInt32(indices.count)) else {
+            throw GLBModelError("Geometry allocation failed.")
+        }
     }
 
     /// Preserve the caller's camera, lights and diagnostic channel.
     public func textures(for material: ModelMaterial) throws -> GLBMaterialBindings {
-        var bindings = material
-        var slots = material.slots
         var images = [GLBTextureSource]()
         var cache = [ImageKey: UInt32]()
-        for (role, info) in maps.enumerated() {
+        var alphaSlots = Set<UInt32>()
+        var draws = [ModelPart]()
+        var previous: GLTFMaterial?
+        for part in parts {
             try Task.checkCancellation()
-            guard info.texCoord == 0, info.transform == nil, let image = info.texture.basisUSource,
-                  let view = image.bufferView, let bytes = view.buffer.data,
-                  view.offset >= 0, view.offset <= bytes.count, view.length > 0, view.length <= bytes.count - view.offset
-            else { throw GLBModelError("Expected an embedded BasisU image on TEXCOORD_0") }
-            if let sampler = info.texture.sampler {
-                guard sampler.wrapS == .repeat, sampler.wrapT == .repeat,
-                      [0, 9729].contains(sampler.magFilter.rawValue), [0, 9987].contains(sampler.minMipFilter.rawValue)
-                else { throw GLBModelError("This experiment supports repeat and linear mip sampling") }
+            let prim = part.primitive
+            guard let accessor = prim.indices ?? prim.attribute(forName: "POSITION")?.accessor,
+                  let count = UInt32(exactly: accessor.count), count > 0 else {
+                throw GLBModelError("Invalid material draw count.")
             }
-            let key = ImageKey(id: ObjectIdentifier(image), srgb: role == 0)
-            if let existing = cache[key] { slots[role] = existing; continue }
-            let slot = UInt32(cache.count)
-            images.append(GLBTextureSource(bytes: bytes, offset: view.offset, length: view.length, srgb: key.srgb))
-            slots[role] = slot
-            cache[key] = slot
+            let m = prim.material
+            if !draws.isEmpty && m === previous {
+                let (sum, overflow) = draws[draws.count - 1].count.addingReportingOverflow(count)
+                guard !overflow else { throw GLBModelError("Too many indices in material draw.") }
+                draws[draws.count - 1].count = sum
+                continue
+            }
+            previous = m
+            let pbr = m?.metallicRoughness
+            var bindings = material
+            bindings.slots = [.max, .max, .max, material.slots.w]
+            bindings.baseColor = pbr?.baseColorFactor ?? .one
+            bindings.factors = .init(pbr?.roughnessFactor ?? 1, pbr?.metallicFactor ?? 1, m?.normalTexture?.scale ?? 1, 0)
+            bindings.occlusionStrength = m?.occlusionTexture?.scale ?? 0
+            bindings.alphaMode = UInt32(m?.alphaMode.rawValue ?? 0)
+            bindings.alphaCutoff = m?.alphaCutoff ?? 0.5
+            bindings.solid = 1
+            for (role, info) in Self.maps(m).enumerated() {
+                guard let info else { continue }
+                let basis = info.texture.basisUSource
+                guard info.texCoord == 0, info.transform == nil,
+                      let image = basis ?? info.texture.webpSource ?? info.texture.source,
+                      let view = image.bufferView, let bytes = view.buffer.data,
+                      view.offset >= 0, view.offset <= bytes.count, view.length > 0, view.length <= bytes.count - view.offset
+                else { throw GLBModelError("Expected an embedded image on TEXCOORD_0.") }
+                if let sampler = info.texture.sampler {
+                    guard sampler.wrapS == .repeat, sampler.wrapT == .repeat,
+                          [0, 9729].contains(sampler.magFilter.rawValue), [0, 9985, 9987].contains(sampler.minMipFilter.rawValue)
+                    else { throw GLBModelError("Unsupported texture sampler.") }
+                    if sampler.minMipFilter.rawValue == 9985 { bindings.nearestMipMask |= 1 << role }
+                }
+                let key = ImageKey(id: ObjectIdentifier(image), srgb: role == 0)
+                let slot: UInt32
+                if let existing = cache[key] { slot = existing }
+                else {
+                    guard images.count < ModelMaxImages else { throw GLBModelError("Too many material images.") }
+                    slot = UInt32(images.count)
+                    cache[key] = slot
+                    images.append(GLBTextureSource(bytes: bytes, offset: view.offset, length: view.length,
+                                                   srgb: key.srgb, raster: basis == nil))
+                }
+                bindings.solid = 0
+                bindings.slots[role] = slot
+                if role == 0 && bindings.alphaMode != 0 { alphaSlots.insert(slot) }
+            }
+            draws.append(ModelPart(material: bindings, count: count))
         }
-        bindings.baseColor = pbr.baseColorFactor
-        bindings.factors = .init(pbr.roughnessFactor, pbr.metallicFactor, maps[2].scale, 0)
-        bindings.slots = slots
-        return GLBMaterialBindings(bindings: bindings, images: images)
+        return GLBMaterialBindings(bindings: draws[0].material, images: images, draws: draws, alphaSlots: alphaSlots)
     }
 
     /// Call on an empty GPU scene. Clear the scene before reuse, including after failure.
@@ -144,6 +241,7 @@ public struct GLBTextureSource {
     public let bytes: Data
     public let offset, length: Int
     public let srgb: Bool
+    let raster: Bool
 
     public func withBytes<T>(_ body: (UnsafePointer<UInt8>) throws -> T) rethrows -> T {
         try bytes.withUnsafeBytes { raw in
@@ -155,9 +253,19 @@ public struct GLBTextureSource {
 public struct GLBMaterialBindings {
     public let bindings: ModelMaterial
     public let images: [GLBTextureSource]
+    fileprivate let draws: [ModelPart]
+    fileprivate let alphaSlots: Set<UInt32>
+
+    public func bindDrawRanges(to gpu: OpaquePointer) throws {
+        if draws.count > 1 && !model_set_parts(gpu, draws, UInt32(draws.count)) {
+            throw GLBModelError("Could not bind material draw ranges.")
+        }
+    }
 
     public func upload(to gpu: OpaquePointer, mode: ModelBatchMode = ModelOfficialParallelMips,
                        discardOpaqueAlpha: Bool = true, timings: UnsafeMutableBufferPointer<ModelTextureTiming>? = nil) throws {
+        try bindDrawRanges(to: gpu)
+        if images.isEmpty { return }
         if let timings, timings.count < images.count { throw GLBModelError("Missing texture timing slots") }
         var sources = [ModelTextureSource]()
         // The batch joins its workers before any of the borrowed buffers go out of scope.
@@ -168,7 +276,7 @@ public struct GLBMaterialBindings {
             let image = images[index]
             return image.withBytes { bytes in
                 sources.append(.init(bytes: bytes, length: image.length, srgb: image.srgb,
-                                     discardAlpha: discardOpaqueAlpha && UInt32(index) == bindings.slots.x))
+                                     discardAlpha: discardOpaqueAlpha && image.srgb && !alphaSlots.contains(UInt32(index)), raster: image.raster))
                 return prepare(index + 1)
             }
         }

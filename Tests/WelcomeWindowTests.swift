@@ -1,4 +1,4 @@
-import RealityKit
+import GLTFKit2
 import XCTest
 
 @MainActor
@@ -8,13 +8,10 @@ final class WelcomeWindowTests: XCTestCase {
     }
 
     func testWelcomeModelContainsIndependentCubeAndHoop() async throws {
-        let model = try await ViewerGLTFRealityKitLoader.load(from: welcomeFile)
-        let cube = try XCTUnwrap(model.findEntity(named: "Cube") as? ModelEntity)
-        let hoop = try XCTUnwrap(model.findEntity(named: "Hoop") as? ModelEntity)
-        XCTAssertNotNil(cube.model)
-        XCTAssertNotNil(hoop.model)
-        XCTAssertTrue(cube.parent === hoop.parent)
-        XCTAssertNoThrow(try WelcomeCubeView.spin(for: cube))
+        let asset = try GLTFAsset(url: welcomeFile)
+        XCTAssertEqual(Set(asset.nodes.compactMap(\.name)), ["Cube", "Hoop"])
+        let preview = try await preparePreview(welcomeFile, budget: ModelLoadBudget(), rotatingNode: "Cube") { _ in }
+        XCTAssertGreaterThan(preview.extents.y, 0)
     }
 
     func testDropUsesCurrentWindowFirstAndPreservesFileOrder() throws {

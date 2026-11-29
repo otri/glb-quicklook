@@ -4,6 +4,16 @@ For a single original GLB, see the [default renderer command](../README.md#rende
 
 The experiment uses the native Metal 4 backend and its root-argument and texture-pool conventions. The generated Metal library is embedded in the executable. [Pinned NoGraphicsAPI source](https://github.com/sebbbi/NoGraphicsAPI/tree/ffd9f2ab6b7442dcfbe0cb0051d84d0edb078d89)
 
+## Verify original GLB files
+
+Build the `glb-model-frame` target. The verifier reads one GLB path per line and emits one JSON record per file. It fits the viewer camera, uploads geometry and textures, renders with the viewer effects, waits for GPU completion, and counts foreground pixels separately from the ground shadow. The device and pipelines stay warm across files. Each GLB is loaded afresh. First-frame timing excludes pixel readback.
+
+```sh
+find /path/to/models -iname '*.glb' | build/renderer/bin/glb-model-frame verify-models > build/models.jsonl
+```
+
+For a single path on stdin, pass a PNG filename after `verify-models` to save its light-background preview.
+
 ## Run on the MacBook Pro
 
 Use an Apple silicon Mac running macOS 26 or later. Building from source requires Xcode 26 with the Metal compiler, Git, CMake 3.24 or newer, and network access for the pinned dependency. From the repository root:

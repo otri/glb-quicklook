@@ -51,6 +51,7 @@ func serialTextureFrame(_ url: URL, studio: Studio, gpu: OpaquePointer, profile:
     try scene.uploadGeometry(to: gpu)
     let geometry = now()
     let textures = try scene.textures(for: studio.material(diagnostic: 0))
+    try textures.bindDrawRanges(to: gpu)
     var bindings = textures.bindings
     for (index, image) in textures.images.enumerated() {
         let slot = UInt32(index)

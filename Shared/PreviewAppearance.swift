@@ -1,5 +1,8 @@
 import SwiftUI
-import RealityKit
+
+enum PreviewPreferences {
+    static let shared = UserDefaults(suiteName: "jp.trapple.GLBQuickLook.Appearance")!
+}
 
 enum PreviewBackgroundPreference: String, CaseIterable {
     case system, light, dark
@@ -36,7 +39,7 @@ enum PreviewBackgroundPreference: String, CaseIterable {
     static let key = "previewBackgroundMode"
     private static let oldKey = "prefersLightPreviewBackground"
     static let shared = migratedDefaults(
-        UserDefaults(suiteName: "jp.trapple.GLBQuickLook.Appearance")!, legacy: .standard)
+        PreviewPreferences.shared, legacy: .standard)
 
     static func migratedDefaults(_ shared: UserDefaults, legacy: UserDefaults) -> UserDefaults {
         if shared.object(forKey: key) == nil,
@@ -47,46 +50,6 @@ enum PreviewBackgroundPreference: String, CaseIterable {
     }
 }
 
-struct ModelPreviewView: View {
-    let modelEntity: Entity
-    let transform: ModelTransformController
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage private var backgroundMode: PreviewBackgroundPreference
-
-    init(modelEntity: Entity, transform: ModelTransformController,
-         backgroundDefaults: UserDefaults = PreviewBackgroundPreference.shared) {
-        self.modelEntity = modelEntity
-        self.transform = transform
-        _backgroundMode = AppStorage(wrappedValue: .dark, PreviewBackgroundPreference.key, store: backgroundDefaults)
-    }
-
-    var body: some View {
-        GeometryReader { viewport in
-            PreviewAppearance(scene: scene, mode: $backgroundMode, systemIsLight: colorScheme == .light,
-                              floorShadow: transform.groundShadow)
-                .onChange(of: viewport.size, initial: true) {
-                    transform.fit(modelEntity, in: viewport.size)
-                }
-        }
-    }
-
-    private var scene: some View {
-        RealityView { content in
-            content.add(transform.root)
-            content.add(transform.camera)
-            content.add(transform.groundShadow.entity)
-            let root = transform.root
-            let model = modelEntity
-            transform.groundShadow.prepare(for: model) { [weak root] in root?.addChild(model) }
-        }
-        .overlay {
-            // QL 内では生マウスイベントが当てにならないため、AppKit ビューを
-            // かぶせてドラッグ/スクロール/ピンチを受ける (InteractionView 参照)
-            InteractionLayer(transform: transform)
-        }
-    }
-}
-
 // Finder presents the preview in a remote view. Keep the backdrop and its
 // control on the same AppKit surface so one event updates both directly.
 struct PreviewAppearance<Scene: View>: NSViewRepresentable {
@@ -94,42 +57,33 @@ struct PreviewAppearance<Scene: View>: NSViewRepresentable {
     @Binding var mode: PreviewBackgroundPreference
     let systemIsLight: Bool
 
-    let floorShadow: PreviewGroundShadow
-
     func makeNSView(context: Context) -> Surface {
-        Surface(scene: scene, preference: $mode, systemIsLight: systemIsLight, floorShadow: floorShadow)
-    }
-
-    static func dismantleNSView(_ surface: Surface, coordinator: ()) {
-        surface.floorShadow.cancel()
+        Surface(scene: scene, preference: $mode, systemIsLight: systemIsLight)
     }
 
     func updateNSView(_ surface: Surface, context: Context) {
         surface.preference = $mode
         surface.systemIsLight = systemIsLight
         surface.apply(mode)
-        surface.host.rootView = scene
+        surface.scene = scene
     }
 
     final class Surface: NSView {
-        let host: NSHostingView<Scene>
+        private var host: NSHostingView<Scene>?
+        var scene: Scene { didSet { host?.rootView = scene } }
         private let picker = BackgroundPicker(frame: .zero, pullsDown: false)
         var preference: Binding<PreviewBackgroundPreference>
         var systemIsLight: Bool
         private var light: Bool?
 
-        let floorShadow: PreviewGroundShadow
 
         init(scene: Scene, preference: Binding<PreviewBackgroundPreference>,
-             systemIsLight: Bool, floorShadow: PreviewGroundShadow) {
-            self.floorShadow = floorShadow
+             systemIsLight: Bool) {
             self.preference = preference
             self.systemIsLight = systemIsLight
-            host = NSHostingView(rootView: scene)
+            self.scene = scene
             super.init(frame: .zero)
             wantsLayer = true
-            host.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(host)
             picker.isBordered = false
             picker.imagePosition = .imageOnly
             (picker.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
@@ -146,16 +100,33 @@ struct PreviewAppearance<Scene: View>: NSViewRepresentable {
             picker.translatesAutoresizingMaskIntoConstraints = false
             addSubview(picker)
             NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: trailingAnchor),
-                host.topAnchor.constraint(equalTo: topAnchor),
-                host.bottomAnchor.constraint(equalTo: bottomAnchor),
                 picker.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
                 picker.topAnchor.constraint(equalTo: topAnchor, constant: 2),
                 picker.widthAnchor.constraint(equalToConstant: 30),
                 picker.heightAnchor.constraint(equalToConstant: 30)
             ])
             apply(preference.wrappedValue)
+        }
+
+        // Finder can attach the pane and the panel before delivering their viewport.
+        // Mount the renderer only once it has a window and a usable frame.
+        override func layout() {
+            super.layout()
+            guard window != nil, bounds.width > 0, bounds.height > 0 else { return }
+            if let host {
+                host.frame = bounds
+            } else {
+                let host = NSHostingView(rootView: scene)
+                host.sizingOptions = []
+                host.frame = bounds
+                self.host = host
+                addSubview(host, positioned: .below, relativeTo: picker)
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            needsLayout = true
         }
 
         @available(*, unavailable)
@@ -181,7 +152,6 @@ struct PreviewAppearance<Scene: View>: NSViewRepresentable {
             let gray = light ? 217.0 / 255 : 38.0 / 255
             layer?.backgroundColor = NSColor(srgbRed: gray, green: gray, blue: gray, alpha: 1).cgColor
             CATransaction.commit()
-            floorShadow.setVisible(light)
         }
     }
 }

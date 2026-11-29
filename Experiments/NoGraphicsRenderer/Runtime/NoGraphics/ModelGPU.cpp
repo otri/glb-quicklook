@@ -19,6 +19,10 @@ namespace gpu {
 GpuHeap map_file(Device *, const char *, size_t);
 GpuHeap import_mapping(Device *, void *, size_t);
 void release_mapping(GpuHeap);
+Texture *load_raster(Device *, const uint8_t *, size_t, bool);
+void release_raster(Texture *);
+RenderView *surface_view(Device *, void *, uint32x2 *);
+void release_surface_view(Device *, RenderView *);
 }
 
 namespace {
@@ -29,7 +33,7 @@ struct Image {
     gpu::Texture *texture{};
     gpu::GpuHeap staging{}, computeRoot{}, indicesAndTables{};
     gpu::PSO *converter{};
-    bool uploaded{};
+    bool uploaded{}, raster{};
     uint32_t blockCount{};
     struct Mip { size_t offset, size, pitch; };
     std::vector<Mip> mips;
@@ -42,7 +46,8 @@ struct Image {
         return texture != nullptr;
     }
     void release() {
-        gpu::destroy_texture(texture);
+        if (raster) gpu::release_raster(texture);
+        else gpu::destroy_texture(texture);
         gpu::destroy_texture_heap(heap);
         gpu::destroy_gpu_heap(staging);
         gpu::destroy_gpu_heap(computeRoot);
@@ -50,8 +55,34 @@ struct Image {
     }
 };
 
-struct Draw { ModelMaterial material; void *vertices, *normals, *uv; uint32_t stride; simd_float4 scale, translation; };
-static_assert(sizeof(ModelVertex) == 48 && offsetof(Draw, vertices) == 160);
+// Sampled render targets for the viewer's screen-space and light-space passes.
+struct Target {
+    Image image;
+    gpu::RenderView *view{};
+    uint32_t width{}, height{};
+    ~Target() { gpu::destroy_render_view(view); image.release(); }
+
+    bool ensure(gpu::Device *device, gpu::TextureDescriptorHeap *heap, uint32_t slot,
+                uint32_t w, uint32_t h, gpu::Format format) {
+        if (view && w == width && h == height) return true;
+        Target next;
+        const auto usage = format == gpu::Format::d32_float ? gpu::TextureUsage::depth_stencil_attachment
+                                                             : gpu::TextureUsage::color_attachment;
+        if (!next.image.allocate(device, {.extent = {w, h, 1}, .format = format,
+                                          .usage = usage | gpu::TextureUsage::sampled})) return false;
+        next.view = gpu::create_render_view(next.image.texture);
+        if (!next.view) return false;
+        gpu::write_texture_descriptor(heap, slot, next.image.texture, gpu::TextureDescriptorType::sampled);
+        std::swap(view, next.view);
+        std::swap(image, next.image);
+        width = w;
+        height = h;
+        return true;
+    }
+};
+
+struct Draw { ModelMaterial material; void *vertices, *normals, *uv; uint32_t stride; simd_float4 scale, translation; simd_float4x4 worldFromClip; simd_float4 background; simd_float2 viewport; };
+static_assert(sizeof(ModelVertex) == 48 && offsetof(Draw, vertices) == 208);
 bool ktxOK(KTX_error_code error) {
     return error == KTX_SUCCESS;
 }
@@ -76,15 +107,32 @@ struct ModelGPU {
     uint64_t serial{};
     std::array<uint64, 4> timestamps{};
     bool hasTimestamps{}, presents{};
-    gpu::PSO *shadow{};
+    gpu::PSO *shadow{}, *cameraDepth{}, *lightDepth{}, *fxaa{};
+    std::unique_ptr<Target> shadowMap, occlusionDepth, sceneColor;
+    bool shadowValid{};
+    simd_float4 lastLight{}, lastSpin{};
     Image color, depth;
-    std::array<Image, 3> images;
+    std::array<Image, ModelMaxImages> images;
+    std::vector<ModelPart> parts;
+    gpu::GpuHeap partRoots{};
+    gpu::PSO *blend{};
+    simd_float4 lastSortEye{};
+    static constexpr size_t rootStride = (sizeof(Draw) + 255) & ~size_t(255);
+
 
     ~ModelGPU() {
         gpu::destroy_command_pool(pool);
         gpu::destroy_timeline_semaphore(timeline);
         gpu::destroy_pso(pipeline);
+        gpu::destroy_pso(blend);
+        gpu::destroy_gpu_heap(partRoots);
         gpu::destroy_pso(shadow);
+        gpu::destroy_pso(cameraDepth);
+        gpu::destroy_pso(lightDepth);
+        gpu::destroy_pso(fxaa);
+        shadowMap.reset();
+        occlusionDepth.reset();
+        sceneColor.reset();
         gpu::destroy_pso(compute);
         gpu::destroy_pso(packETC);
         gpu::destroy_pso(entropy);
@@ -99,35 +147,34 @@ struct ModelGPU {
         gpu::release_mapping(file);
         gpu::destroy_device(device);
     }
-    void complete(gpu::CommandBuffer *cmd, bool present = false) {
+    void complete(gpu::CommandBuffer *cmd) {
         gpu::end_commands(cmd);
         gpu::TimelinePoint done{timeline, ++serial};
         const gpu::SubmitDesc submission{.commands = {&cmd, 1}, .completion = done};
-        if (present) gpu::submit_and_present(device, submission);
-        else gpu::submit(device, submission);
+        gpu::submit(device, submission);
         gpu::wait_timeline(done);
     }
 };
 
-static ModelGPU *createModel(uint32_t width, uint32_t height, void *layer) {
+static ModelGPU *createModel(uint32_t width, uint32_t height, bool interactive) {
     auto g = std::make_unique<ModelGPU>();
-    g->presents = layer != nullptr;
-    g->device = gpu::create_device({.window = layer, .swapchain_format = gpu::Format::bgra8_srgb}).device;
+    g->presents = interactive;
+    g->device = gpu::create_device({}).device;
     if (!g->device) return nullptr;
     g->width = width;
     g->height = height;
     const gpu::uint32x3 extent{width, height, 1};
-    const auto colorFormat = layer ? gpu::Format::bgra8_srgb : gpu::Format::rgba8_srgb;
+    const auto colorFormat = interactive ? gpu::Format::bgra8_srgb : gpu::Format::rgba8_srgb;
     const auto depthFormat = gpu::Format::d32_float;
-    if (!layer && (!g->color.allocate(g->device, {.extent = extent, .format = colorFormat, .usage =
+    if (!interactive && (!g->color.allocate(g->device, {.extent = extent, .format = colorFormat, .usage =
             gpu::TextureUsage::color_attachment | gpu::TextureUsage::transfer_source}) ||
         !g->depth.allocate(g->device, {.extent = extent, .format = depthFormat, .usage =
             gpu::TextureUsage::depth_stencil_attachment}))) return nullptr;
-    if (!layer) {
+    if (!interactive) {
         g->colorView = gpu::create_render_view(g->color.texture);
         g->depthView = gpu::create_render_view(g->depth.texture);
     }
-    g->descriptors = gpu::create_texture_descriptor_heap(g->device, g->images.size());
+    g->descriptors = gpu::create_texture_descriptor_heap(g->device, g->images.size() + 3);
     g->pool = gpu::create_command_pool(g->device);
     g->timeline = gpu::create_timeline_semaphore(g->device);
     g->root = gpu::create_gpu_heap(g->device, sizeof(Draw));
@@ -135,22 +182,17 @@ static ModelGPU *createModel(uint32_t width, uint32_t height, void *layer) {
     const gpu::ColorTargetDesc color{.format = colorFormat};
     g->pipeline = gpu::create_graphics_pso(g->device, {.vertex = {library, "modelVertex"},
         .fragment = {library, "modelFragment"}, .color_targets = {color}, .depth_format = depthFormat});
-    if (layer) {
-        g->shadow = gpu::create_graphics_pso(g->device, {.vertex = {library, "shadowVertex"},
-            .fragment = {library, "shadowFragment"}, .color_targets = {color}, .depth_format = depthFormat});
-        if (!g->shadow) return nullptr;
-    }
-    if ((!layer && (!g->colorView || !g->depthView)) || !g->descriptors || !g->pool ||
+    if ((!interactive && (!g->colorView || !g->depthView)) || !g->descriptors || !g->pool ||
         !g->timeline || !g->root.range.cpu || !g->pipeline) return nullptr;
     return g.release();
 }
 
 ModelGPU *model_create(uint32_t width, uint32_t height) {
-    return createModel(width, height, nullptr);
+    return createModel(width, height, false);
 }
 
-ModelGPU *model_create_presenter(void *metalLayer) {
-    return metalLayer ? createModel(0, 0, metalLayer) : nullptr;
+ModelGPU *model_create_presenter() {
+    return createModel(0, 0, true);
 }
 
 static bool resizeDepth(ModelGPU *g, gpu::uint32x2 size) {
@@ -173,6 +215,35 @@ static bool resizeDepth(ModelGPU *g, gpu::uint32x2 size) {
     return true;
 }
 
+static bool prepareEffects(ModelGPU *g, uint32_t effects) {
+    const gpu::ByteSpan lib{model_shader, model_shader_len};
+    const auto depth = gpu::Format::d32_float;
+    const auto format = g->presents ? gpu::Format::bgra8_srgb : gpu::Format::rgba8_srgb;
+    const gpu::ColorTargetDesc color{.format = format};
+    if (effects & ModelSSAO) {
+        if (!g->cameraDepth) g->cameraDepth = gpu::create_graphics_pso(g->device,
+            {.vertex = {lib, "modelVertex"}, .fragment = {lib, "coverageDepth"}, .depth_format = depth});
+        if (!g->occlusionDepth) g->occlusionDepth = std::make_unique<Target>();
+        if (!g->cameraDepth || !g->occlusionDepth->ensure(g->device, g->descriptors, 4,
+                (g->width + 1) / 2, (g->height + 1) / 2, depth)) return false;
+    }
+    if (effects & ModelSoftShadows) {
+        if (!g->lightDepth) g->lightDepth = gpu::create_graphics_pso(g->device,
+            {.vertex = {lib, "lightVertex"}, .fragment = {lib, "coverageDepth"}, .depth_format = depth});
+        if (!g->shadow) g->shadow = gpu::create_graphics_pso(g->device, {.vertex = {lib, "screenVertex"},
+            .fragment = {lib, "groundFragment"}, .color_targets = {color}, .depth_format = depth});
+        if (!g->shadowMap) g->shadowMap = std::make_unique<Target>();
+        if (!g->lightDepth || !g->shadow || !g->shadowMap->ensure(g->device, g->descriptors, 3, 512, 512, depth)) return false;
+    }
+    if (effects & ModelFXAA) {
+        if (!g->fxaa) g->fxaa = gpu::create_graphics_pso(g->device, {.vertex = {lib, "screenVertex"},
+            .fragment = {lib, "fxaaFragment"}, .color_targets = {color}});
+        if (!g->sceneColor) g->sceneColor = std::make_unique<Target>();
+        if (!g->fxaa || !g->sceneColor->ensure(g->device, g->descriptors, 5, g->width, g->height, format)) return false;
+    }
+    return true;
+}
+
 bool model_clear_scene(ModelGPU *g) {
     gpu::reset_command_pool(g->pool);
     gpu::destroy_gpu_heap(g->entropyJobs);
@@ -188,13 +259,21 @@ bool model_clear_scene(ModelGPU *g) {
     gpu::destroy_gpu_heap(g->indices);
     gpu::release_mapping(g->file);
     g->file = {};
+    g->shadowMap.reset();
+    g->occlusionDepth.reset();
+    g->sceneColor.reset();
+    g->shadowValid = false;
+    g->parts.clear();
+    gpu::destroy_gpu_heap(g->partRoots);
+    g->partRoots = {};
+    g->lastSortEye = {};
     g->draw = {};
     g->indexRange = {};
     g->vertices = {};
     g->indices = {};
     g->indexCount = 0;
     g->hasTimestamps = false;
-    g->descriptors = gpu::create_texture_descriptor_heap(g->device, g->images.size());
+    g->descriptors = gpu::create_texture_descriptor_heap(g->device, g->images.size() + 3);
     return g->descriptors != nullptr;
 }
 
@@ -210,8 +289,19 @@ bool model_geometry(ModelGPU *g, const ModelVertex *vertices, uint32_t count,
     g->draw.vertices = g->vertices.range.gpu;
     g->indexRange = gpu::gpu_range(g->indices);
     g->indexType = gpu::IndexType::uint32;
-    std::memcpy(g->vertices.range.cpu, vertices, g->vertices.range.size);
-    std::memcpy(g->indices.range.cpu, indices, g->indices.range.size);
+    std::memcpy(g->vertices.range.cpu, vertices, sizeof(*vertices) * count);
+    std::memcpy(g->indices.range.cpu, indices, sizeof(*indices) * indexCount);
+    return true;
+}
+
+bool model_set_parts(ModelGPU *g, const ModelPart *parts, uint32_t count) {
+    if (!parts || !count || g->partRoots.owner) return false;
+    uint64_t indices = 0;
+    for (uint32_t i = 0; i < count; ++i) indices += parts[i].count;
+    if (indices != g->indexCount) return false;
+    g->partRoots = gpu::create_gpu_heap(g->device, size_t(count) * ModelGPU::rootStride);
+    if (!g->partRoots.range.cpu) return false;
+    g->parts.assign(parts, parts + count);
     return true;
 }
 
@@ -469,7 +559,7 @@ bool stageImage(ModelGPU *g, uint32_t slot, PreparedImage &p, ModelUploadInfo *i
         image.converter = g->compute;
         image.blockCount = batch.count;
     }
-    gpu::write_texture_descriptor(g->descriptors, slot, image.texture, gpu::TextureDescriptorType::sampled);
+    gpu::write_texture_descriptor(g->descriptors, slot < 3 ? slot : slot + 3, image.texture, gpu::TextureDescriptorType::sampled);
     if (info) {
         const auto staged = stamp();
         *info = p.info;
@@ -510,21 +600,29 @@ bool model_image_batch(ModelGPU *g, const ModelTextureSource *sources, uint32_t 
                        ModelBatchMode mode, ModelTextureTiming *timings) {
     if (!g || !sources || !count || count > g->images.size() || !model_batch_available(mode)) return false;
     for (uint32_t i = 0; i < count; ++i)
-        if (g->images[i].texture || !sources[i].bytes || sources[i].length < 80) return false;
+        if (g->images[i].texture || !sources[i].bytes || sources[i].length < (sources[i].raster ? 1 : 80)) return false;
     struct Work {
         const ModelTextureSource *sources;
         ModelBatchMode mode;
         bool timed;
-        std::array<PreparedImage, 3> prepared{};
-        std::array<bool, 3> ok{};
-    } work{sources,mode,timings != nullptr};
+        std::vector<PreparedImage> prepared;
+        std::vector<uint8_t> ok;
+    } work{sources,mode,timings != nullptr, std::vector<PreparedImage>(count), std::vector<uint8_t>(count)};
     dispatch_apply_f(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &work,
         [](void *context, size_t i) {
             auto &w = *static_cast<Work *>(context);
-            w.ok[i] = prepareImage(w.prepared[i], w.sources[i], true, true, true, w.mode, w.timed);
+            w.ok[i] = w.sources[i].raster || prepareImage(w.prepared[i], w.sources[i], true, true, true, w.mode, w.timed);
         });
     for (uint32_t i = 0; i < count; ++i) if (!work.ok[i]) return false;
     for (uint32_t i = 0; i < count; ++i) {
+        if (sources[i].raster) {
+            auto &image = g->images[i];
+            image.texture = gpu::load_raster(g->device, sources[i].bytes, sources[i].length, sources[i].srgb);
+            if (!image.texture) return false;
+            image.raster = image.uploaded = true;
+            gpu::write_texture_descriptor(g->descriptors, i < 3 ? i : i + 3, image.texture, gpu::TextureDescriptorType::sampled);
+            continue;
+        }
         auto &p = work.prepared[i];
         if (!stageImage(g, i, p, timings ? &timings[i].upload : nullptr)) return false;
         if (timings) {
@@ -553,25 +651,87 @@ bool model_image_batch(ModelGPU *g, const ModelTextureSource *sources, uint32_t 
     return true;
 }
 
-static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 background, bool timestamp, double *packMS = nullptr) {
+static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 background, bool timestamp, double *packMS = nullptr, gpu::RenderView *surface = nullptr) {
     g->hasTimestamps = false;
     if (!g->indexCount) return false;
     g->draw.material = *material;
+    if (g->presents != (surface != nullptr)) return false;
+    const uint32_t effects = material->effects;
+    if (effects && !prepareEffects(g, effects)) return false;
+    g->draw.worldFromClip = simd_inverse(material->clipFromWorld);
+    g->draw.background = background;
+    g->draw.viewport = {float(g->width), float(g->height)};
     std::memcpy(g->root.range.cpu, &g->draw, sizeof(Draw));
-    if (g->presents && !resizeDepth(g, gpu::get_drawable_extent(g->device))) return false;
+    // Material ranges share a camera and contiguous index buffer. Blended triangles
+    // are sorted in camera depth before drawing them over the opaque ranges.
+    struct Range { byte *root; gpu::GpuRange indices; uint32_t count, alpha; float depth; };
+    std::vector<Range> ranges;
+    const size_t count = std::max<size_t>(1, g->parts.size());
+    bool needsBlend = false;
+    for (size_t i = 0, offset = 0; i < count; ++i) {
+        auto root = g->root.range.gpu;
+        uint32_t n = g->indexCount, alpha = material->alphaMode;
+        if (!g->parts.empty()) {
+            const auto &part = g->parts[i];
+            Draw d = g->draw;
+            d.material = part.material;
+            d.material.clipFromWorld = material->clipFromWorld;
+            d.material.eye = material->eye;
+            d.material.keyLight = material->keyLight;
+            d.material.fillLight = material->fillLight;
+            d.material.spin = material->spin;
+            d.material.effects = effects;
+            d.material.slots.w = material->slots.w;
+            d.material.factors.w = material->factors.w;
+            std::memcpy(g->partRoots.range.cpu + i * ModelGPU::rootStride, &d, sizeof(d));
+            root = g->partRoots.range.gpu + i * ModelGPU::rootStride;
+            n = part.count;
+            alpha = part.material.alphaMode;
+        }
+        size_t stride = g->indexType == gpu::IndexType::uint32 ? 4 : 2;
+        float partDepth = 0;
+        if (alpha == 2 && g->vertices.range.cpu && g->indices.range.cpu) {
+            needsBlend = true;
+            const auto *v = reinterpret_cast<const ModelVertex *>(g->vertices.range.cpu);
+            auto *idx = reinterpret_cast<uint32_t *>(g->indices.range.cpu + offset);
+            if (simd_any(material->eye != g->lastSortEye)) {
+                struct Triangle { uint32_t a, b, c; float depth; };
+                std::vector<Triangle> triangles;
+                triangles.reserve(n / 3);
+                for (size_t j = 0; j < n; j += 3) {
+                    auto center = v[idx[j]].position + v[idx[j+1]].position + v[idx[j+2]].position;
+                    triangles.push_back({idx[j], idx[j+1], idx[j+2], simd_mul(material->clipFromWorld, center).w});
+                }
+                std::stable_sort(triangles.begin(), triangles.end(), [](auto &a, auto &b) { return a.depth > b.depth; });
+                for (const auto &t : triangles) { *idx++ = t.a; *idx++ = t.b; *idx++ = t.c; }
+            }
+            idx = reinterpret_cast<uint32_t *>(g->indices.range.cpu + offset);
+            partDepth = simd_mul(material->clipFromWorld, v[idx[0]].position).w;
+        }
+        ranges.push_back({root, {static_cast<byte *>(g->indexRange.gpu) + offset, n * stride}, n, alpha, partDepth});
+        offset += n * stride;
+    }
+    g->lastSortEye = material->eye;
+    if (needsBlend) {
+        std::stable_sort(ranges.begin(), ranges.end(), [](auto &a, auto &b) {
+            if ((a.alpha == 2) != (b.alpha == 2)) return a.alpha != 2;
+            return a.alpha == 2 && a.depth > b.depth;
+        });
+        if (!g->blend) {
+            const gpu::ByteSpan lib{model_shader, model_shader_len};
+            const auto format = g->presents ? gpu::Format::bgra8_srgb : gpu::Format::rgba8_srgb;
+            const gpu::ColorTargetDesc color{.format = format, .blend = {.enabled = true,
+                .color = {gpu::BlendFactor::source_alpha, gpu::BlendFactor::one_minus_source_alpha},
+                .alpha = {gpu::BlendFactor::one, gpu::BlendFactor::one_minus_source_alpha}}};
+            g->blend = gpu::create_graphics_pso(g->device, {.vertex = {lib, "modelVertex"},
+                .fragment = {lib, "modelFragment"}, .color_targets = {color}, .depth_format = gpu::Format::d32_float});
+            if (!g->blend) return false;
+        }
+    }
     gpu::reset_command_pool(g->pool);
     auto *cmd = gpu::begin_commands(g->pool);
     if (!cmd) return false;
-    auto colorView = g->colorView;
-    if (g->presents) {
-        const auto frame = gpu::acquire(cmd);
-        if (!frame.render_view) { gpu::end_commands(cmd); return false; }
-        if (frame.extent.x != g->width || frame.extent.y != g->height) {
-            g->complete(cmd, true);
-            return false;
-        }
-        colorView = frame.render_view;
-    }
+    auto colorView = surface ? surface : g->colorView;
     if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[0]);
     std::array<uint64, 2> packTicks{};
     bool dispatched = false;
@@ -616,36 +776,64 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
     if (!g->presents) gpu::initialize_texture(cmd, g->color.texture);
     gpu::initialize_texture(cmd, g->depth.texture);
     gpu::set_texture_descriptor_heap(cmd, g->descriptors);
-    const gpu::ColorAttachment color{.render_view = colorView, .load = gpu::LoadOp::clear, .clear = {background.x, background.y, background.z, background.w}};
+    auto depthPass = [&](Target &target, gpu::PSO *pso) {
+        gpu::initialize_texture(cmd, target.image.texture);
+        gpu::begin_render_pass(cmd, {.depth = {.render_view = target.view, .load = gpu::LoadOp::clear}});
+        gpu::bind_pso(cmd, pso);
+        gpu::set_depth_stencil(cmd, {.depth_test = true, .depth_write = true});
+        for (const auto &r : ranges) gpu::draw_indexed(cmd, r.root, r.indices, g->indexType, r.count);
+        gpu::end_render_pass(cmd);
+        gpu::barrier(cmd, gpu::Stage::depth_stencil_tests, gpu::Access::depth_stencil_write,
+                     gpu::Stage::fragment, gpu::Access::shader_read);
+    };
+    if ((effects & ModelSoftShadows) && (!g->shadowValid || simd_any(material->keyLight != g->lastLight)
+                                                        || simd_any(material->spin != g->lastSpin))) {
+        depthPass(*g->shadowMap, g->lightDepth);
+        g->lastLight = material->keyLight;
+        g->lastSpin = material->spin;
+        g->shadowValid = true;
+    }
+    if (effects & ModelSSAO) depthPass(*g->occlusionDepth, g->cameraDepth);
+    if (effects & ModelFXAA) gpu::initialize_texture(cmd, g->sceneColor->image.texture);
+    const gpu::ColorAttachment color{.render_view = effects & ModelFXAA ? g->sceneColor->view : colorView,
+        .load = gpu::LoadOp::clear, .clear = {background.x, background.y, background.z, background.w}};
     gpu::begin_render_pass(cmd, {.colors = {color}, .depth = {.render_view = g->depthView, .load = gpu::LoadOp::clear}});
-    if (g->shadow && background.x > 0.5f) {
+    if (effects & ModelSoftShadows) {
         gpu::bind_pso(cmd, g->shadow);
         gpu::set_depth_stencil(cmd, {.depth_test = true, .depth_write = true});
-        gpu::draw_indexed(cmd, g->root.range.gpu, g->indexRange, g->indexType, g->indexCount);
+        gpu::draw(cmd, g->root.range.gpu, 3);
     }
-    gpu::bind_pso(cmd, g->pipeline);
-    gpu::set_depth_stencil(cmd, {.depth_test = true, .depth_write = true});
-    gpu::draw_indexed(cmd, g->root.range.gpu, g->indexRange, g->indexType, g->indexCount);
+    for (const auto &r : ranges) {
+        gpu::bind_pso(cmd, r.alpha == 2 ? g->blend : g->pipeline);
+        gpu::set_depth_stencil(cmd, {.depth_test = true, .depth_write = r.alpha != 2});
+        gpu::draw_indexed(cmd, r.root, r.indices, g->indexType, r.count);
+    }
     gpu::end_render_pass(cmd);
+    if (effects & ModelFXAA) {
+        gpu::barrier(cmd, gpu::Stage::color_output, gpu::Access::color_write, gpu::Stage::fragment, gpu::Access::shader_read);
+        const gpu::ColorAttachment output{.render_view = colorView, .load = gpu::LoadOp::discard};
+        gpu::begin_render_pass(cmd, {.colors = {output}});
+        gpu::bind_pso(cmd, g->fxaa);
+        gpu::draw(cmd, g->root.range.gpu, 3);
+        gpu::end_render_pass(cmd);
+    }
     if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[3]);
-    g->complete(cmd, g->presents);
+    g->complete(cmd);
     if (g->entropyJobs.range.cpu) {
         const auto *jobs = reinterpret_cast<const SliceJob *>(g->entropyJobs.range.cpu);
         for (uint32_t i = 0; i < g->entropyJobCount; ++i)
             if (!jobs[i].success) return false;
     }
-    if (g->presents) {
-        g->entropyDispatchSizes.clear();
-        gpu::destroy_gpu_heap(g->entropyJobs);
-        g->entropyJobs = {};
-        for (auto &image : g->images) {
-            if (!image.texture || image.uploaded) continue;
-            image.uploaded = true;
-            gpu::destroy_gpu_heap(image.staging);
-            image.staging = {};
-            gpu::destroy_gpu_heap(image.computeRoot);
-            image.computeRoot = {};
-        }
+    g->entropyDispatchSizes.clear();
+    gpu::destroy_gpu_heap(g->entropyJobs);
+    g->entropyJobs = {};
+    for (auto &image : g->images) {
+        if (!image.texture || image.uploaded) continue;
+        image.uploaded = true;
+        gpu::destroy_gpu_heap(image.staging);
+        image.staging = {};
+        gpu::destroy_gpu_heap(image.computeRoot);
+        image.computeRoot = {};
     }
     if (packMS) {
         gpu::read_timestamps(g->pool);
@@ -654,6 +842,15 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
     }
     g->hasTimestamps = timestamp;
     return true;
+}
+
+bool model_draw_surface(ModelGPU *g, const ModelMaterial *material, simd_float4 background, void *surface) {
+    gpu::uint32x2 size{};
+    auto view = gpu::surface_view(g->device, surface, &size);
+    if (!view) return false;
+    bool drawn = resizeDepth(g, size) && drawModel(g, material, background, false, nullptr, view);
+    gpu::release_surface_view(g->device, view);
+    return drawn;
 }
 
 bool model_draw(ModelGPU *g, const ModelMaterial *material, simd_float4 background) {

@@ -1,4 +1,3 @@
-import RealityKit
 import SwiftUI
 import XCTest
 
@@ -13,41 +12,42 @@ final class ModelLoadStressTests: XCTestCase {
         for ramLimited in [true, false] {
             let capacity = ModelLoadCapacity(ram: ramLimited ? 1 : 1e9, gpu: ramLimited ? 1e9 : 1, unified: false)
             do {
-                _ = try await ViewerGLTFRealityKitLoader.load(from: control, budget: ModelLoadBudget { capacity })
+                _ = try await preparePreview(control, budget: ModelLoadBudget { capacity }) { _ in }
                 XCTFail("Expected resource refusal")
             } catch ViewerModelError.insufficientMemory {
                 XCTAssertTrue(ramLimited)
             } catch ViewerModelError.insufficientGraphicsMemory {
                 XCTAssertFalse(ramLimited)
             }
-            let entity = try await loadViewerEntity(from: control)
-            XCTAssertGreaterThan(entity.visualBounds(relativeTo: nil).extents.x, 0)
+            let entity = try await loadPreview(control) { _ in }
+            XCTAssertGreaterThan(entity.extents.x, 0)
         }
     }
 
     @MainActor
     func testFinderExplainsResourceRefusalAndAcceptsTheNextFile() async throws {
         let controller = PreviewViewController()
-        controller.entityLoader = { _, _ in throw ViewerModelError.insufficientGraphicsMemory }
+        controller.previewLoader = { _, _ in throw ViewerModelError.insufficientGraphicsMemory }
         try await controller.preparePreviewOfFile(at: control)
         let host = try XCTUnwrap(controller.view.subviews.first as? NSHostingView<ModelLoadContent>)
         guard case .failed(ViewerModelError.insufficientGraphicsMemory) = host.rootView.session.phase else {
             return XCTFail("Expected an inline graphics memory error")
         }
-        controller.entityLoader = loadViewerEntity
+        controller.previewLoader = loadPreview
         try await controller.preparePreviewOfFile(at: control)
-        XCTAssertTrue(controller.view.subviews.first is NSHostingView<ModelPreviewView>)
+        let loaded = try XCTUnwrap(controller.view.subviews.first as? NSHostingView<ModelLoadContent>)
+        guard case .direct = loaded.rootView.session.phase else { return XCTFail("Expected a Metal preview") }
     }
 
     @MainActor
     func testSlowFinderLoadPresentsProgressAndHonorsCancel() async throws {
         let controller = PreviewViewController()
         let stopped = expectation(description: "worker exited")
-        controller.entityLoader = { _, report in
+        controller.previewLoader = { _, report in
             defer { stopped.fulfill() }
-            report?(.parsing)
+            report(.parsing)
             try await Task.sleep(for: .seconds(30))
-            return Entity()
+            return try await loadPreview(self.control) { _ in }
         }
         let start = ContinuousClock.now
         try await controller.preparePreviewOfFile(at: control)
@@ -60,9 +60,10 @@ final class ModelLoadStressTests: XCTestCase {
         session.cancel()
         await fulfillment(of: [stopped], timeout: 2)
         guard case .cancelled = session.phase else { return XCTFail("Expected cancelled preview") }
-        controller.entityLoader = loadViewerEntity
+        controller.previewLoader = loadPreview
         try await controller.preparePreviewOfFile(at: control)
-        XCTAssertTrue(controller.view.subviews.first is NSHostingView<ModelPreviewView>)
+        let loaded = try XCTUnwrap(controller.view.subviews.first as? NSHostingView<ModelLoadContent>)
+        guard case .direct = loaded.rootView.session.phase else { return XCTFail("Expected a Metal preview") }
     }
 
     /// Opt-in via make stress-test. Both passes use the production loader.
@@ -84,9 +85,9 @@ final class ModelLoadStressTests: XCTestCase {
             }
         }
         defer { heartbeat.cancel() }
-        let entity = try await loadViewerEntity(from: url)
+        let entity = try await loadPreview(url) { _ in }
         let finished = ContinuousClock.now
-        XCTAssertGreaterThan(entity.visualBounds(relativeTo: nil).extents.x, 0)
+        XCTAssertGreaterThan(entity.extents.x, 0)
         worstGap = max(worstGap, lastTick.duration(to: finished))
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
@@ -99,8 +100,8 @@ final class ModelLoadStressTests: XCTestCase {
         // delay. Cancel at conversion so this still exercises a real in-flight load.
         let session = ModelLoadSession(url: url) { url, report in
             defer { ready.finish(); stopped.fulfill() }
-            return try await loadViewerEntity(from: url) { stage in
-                report?(stage)
+            return try await loadPreview(url) { stage in
+                report(stage)
                 if case .conversion = stage { ready.finish() }
             }
         }
@@ -116,7 +117,7 @@ final class ModelLoadStressTests: XCTestCase {
             let capacity = ModelLoadCapacity(ram: ramLimited ? 512e6 : 8e9,
                                              gpu: ramLimited ? 8e9 : 512e6, unified: false)
             do {
-                _ = try await ViewerGLTFRealityKitLoader.load(from: url, budget: ModelLoadBudget { capacity })
+                _ = try await preparePreview(url, budget: ModelLoadBudget { capacity }) { _ in }
                 XCTFail("Expected the large model to exceed the budget")
             } catch ViewerModelError.insufficientMemory {
                 XCTAssertTrue(ramLimited)
@@ -126,6 +127,7 @@ final class ModelLoadStressTests: XCTestCase {
         }
         let controller = PreviewViewController()
         try await controller.preparePreviewOfFile(at: control)
-        XCTAssertTrue(controller.view.subviews.first is NSHostingView<ModelPreviewView>)
+        let loaded = try XCTUnwrap(controller.view.subviews.first as? NSHostingView<ModelLoadContent>)
+        guard case .direct = loaded.rootView.session.phase else { return XCTFail("Expected a Metal preview") }
     }
 }

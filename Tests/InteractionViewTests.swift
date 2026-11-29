@@ -3,6 +3,27 @@ import XCTest
 
 @MainActor
 final class InteractionViewTests: XCTestCase {
+    func testDoubleClickGestureFiresOnceAndSingleClickDoesNotReset() async throws {
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 120, height: 120),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let view = InteractionView(frame: window.contentView!.bounds)
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        var count = 0
+        view.onDoubleClick = { count += 1 }
+        for click in 1...2 {
+            for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .init(x: 50, y: 50),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 2 * click + (type == .leftMouseUp ? 1 : 0), clickCount: click, pressure: 1))
+                window.sendEvent(event)
+                try await Task.sleep(for: .milliseconds(12))
+            }
+            XCTAssertEqual(count, click == 1 ? 0 : 1)
+        }
+    }
+
     func testTrackpadPanAndMagicMouseCommandPanPreserveMomentumMode() throws {
         let view = InteractionView()
         var pans: [CGPoint] = []
@@ -39,7 +60,7 @@ final class InteractionViewTests: XCTestCase {
         let view = InteractionView()
         view.onPan = controller.applyPan
         view.onZoom = controller.applyMagnification
-        let fov = controller.camera.camera.fieldOfViewInDegrees
+        let fov = ModelTransformController.fieldOfViewDegrees
 
         let event = PinchEvent()
         let left = Contact()
@@ -53,10 +74,11 @@ final class InteractionViewTests: XCTestCase {
         right.point = CGPoint(x: 1, y: 0.625)
         view.touchesMoved(with: event)
 
-        XCTAssertEqual(controller.camera.position.x, -0.03, accuracy: 1e-5)
-        XCTAssertEqual(controller.camera.position.y, -0.03, accuracy: 1e-5)
-        XCTAssertEqual(controller.camera.position.z, 1.6, accuracy: 1e-5)
-        XCTAssertEqual(controller.camera.camera.fieldOfViewInDegrees, fov)
+        let local = controller.orientation.inverse.act(controller.position)
+        XCTAssertEqual(local.x, -0.03, accuracy: 1e-5)
+        XCTAssertEqual(local.y, -0.03, accuracy: 1e-5)
+        XCTAssertEqual(local.z, 1.6, accuracy: 1e-5)
+        XCTAssertEqual(ModelTransformController.fieldOfViewDegrees, fov)
     }
 }
 

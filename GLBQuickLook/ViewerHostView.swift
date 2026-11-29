@@ -1,5 +1,4 @@
 import SwiftUI
-import RealityKit
 
 /// アプリ単体ビューア: ロード中/エラー表示を挟んで ModelPreviewView を出す
 struct ViewerHostView: View {

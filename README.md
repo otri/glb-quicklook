@@ -3,8 +3,9 @@
 English | [日本語](README-ja.md)
 
 A macOS Quick Look extension that previews .glb (glTF Binary) files with the spacebar in Finder.
-Runs on Apple silicon. On macOS 26 and later, compatible static models with embedded KTX2 materials load through GLTFKit2 and render directly to Metal 4. RealityKit handles other scenes, including animations, and previews on macOS 15.
+The app and Finder extension use a custom Metal 4 renderer on Apple silicon running macOS 26 or later. Static triangle meshes open in a three-quarter view with ambient occlusion and soft ground shadows. The viewer supports solid materials, embedded BasisU/KTX2 and raster textures, and opaque, masked, or blended surfaces.
 
+- With GLBQuickLook set as the default GLB viewer, double-click the model in Finder’s preview pane or Quick Look to open it in the app. In the app, double-click to ease back to the centered three-quarter view. Dragging, panning or zooming interrupts the reset. New models remember the last orbit angle and fit their own bounds.
 - Drag to orbit. Right-drag, Shift-drag, or Command-drag to pan.
 - On a trackpad, slide two fingers to pan and pinch to dolly closer or farther away. On a Magic Mouse, scroll to zoom or hold Command while scrolling to pan.
 - Choose **Follow System**, **Light Mode**, or **Dark Mode** from the circle in the upper-right corner of any preview or from **View → Preview Background** in the app. The app and Finder share the choice across open previews and remember it for the next model.
@@ -21,7 +22,7 @@ open /Applications/GLBQuickLook.app   # first time only: registers the Quick Loo
 
 ## Build from source
 
-Building requires an Apple silicon Mac, Xcode 26 or later with the Metal toolchain, CMake and XcodeGen (`brew install cmake xcodegen`). The built viewer supports macOS 15 and later.
+Building requires an Apple silicon Mac, Xcode 26 or later with the Metal toolchain, CMake and XcodeGen (`brew install cmake xcodegen`). The built viewer supports macOS 26 and later.
 
 ```bash
 make install   # fetch vendor deps → xcodegen → xcodebuild → copy to /Applications → register

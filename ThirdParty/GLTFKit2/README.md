@@ -1,9 +1,6 @@
 # GLTFKit2 RealityKit converter source overlay
 
-The app builds its arm64 macOS framework from the exact Git commit of
-[otri/GLTFKit2](https://github.com/otri/GLTFKit2) pinned in the Makefile. A sibling GLTFKit2 checkout containing the commit can supply it locally. Both targets compile a local copy of its RealityKit converter, named
-`ViewerGLTFRealityKitLoader`, to propagate conversion failures without changing
-the framework's existing public ABI or publishing a forked binary.
+The app builds its arm64 macOS framework from the fork revision pinned in the Makefile. A sibling GLTFKit2 checkout containing the commit can supply it locally. The app and Finder extension use the accessor helpers in this directory with the custom Metal renderer. The historical RealityKit comparison harness builds the local converter named `ViewerGLTFRealityKitLoader`. [Pinned fork](https://github.com/otri/GLTFKit2)
 
 Upstream repository: <https://github.com/warrenm/GLTFKit2>  
 Converter overlay base revision: `e69e354c4f31ea07b7816b8cbe2ddb28e897d073` (tag `0.5.15`)
@@ -36,9 +33,4 @@ this converter reads dense data and does not apply sparse overrides. Hierarchies
 deeper than 128 edges are rejected before recursive conversion. Local and base64
 buffer resources remain supported; remote resources are unsupported.
 
-Build with the normal `make build` command. Xcode compiles the overlay for each
-target's requested architectures and embeds the fork’s framework in the host app.
-There is no replacement XCFramework to upload or download. When upgrading the
-framework, fetch these two files from the same pinned revision, verify their
-hashes, reapply/review the changes, and rerun unit tests, isolated fuzz checks,
-and valid sample regressions before replacing the overlay.
+Build the viewer with `make build`. Xcode embeds GLTFKit2 in the host app, and the extension links to that copy. When upgrading the historical converter, verify the source hashes, review the local changes and rerun the comparison harness.

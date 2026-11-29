@@ -1,18 +1,28 @@
 import AppKit
 import SwiftUI
-import RealityKit
 import XCTest
+
+private struct TestAppearance: View {
+    @AppStorage private var mode: PreviewBackgroundPreference
+    @Environment(\.colorScheme) private var scheme
+
+    init(_ defaults: UserDefaults) {
+        _mode = AppStorage(wrappedValue: .dark, PreviewBackgroundPreference.key, store: defaults)
+    }
+
+    var body: some View {
+        PreviewAppearance(scene: Color.clear, mode: $mode, systemIsLight: scheme == .light)
+    }
+}
 
 final class PreviewAppearanceTests: XCTestCase {
     @MainActor
     func testPickerOffersThreeDistinctIconsAndAppliesChoiceImmediately() throws {
         _ = NSApplication.shared
-        let model = ModelEntity(mesh: .generateBox(size: 1))
         let suite = "PreviewAppearanceTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let host = NSHostingView(rootView: ModelPreviewView(modelEntity: model,
-            transform: ModelTransformController(), backgroundDefaults: defaults))
+        let host = NSHostingView(rootView: TestAppearance(defaults))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
@@ -62,8 +72,7 @@ final class PreviewAppearanceTests: XCTestCase {
 
         func openPreview() throws -> NSPopUpButton {
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            let host = NSHostingView(rootView: ModelPreviewView(modelEntity: Entity(),
-                transform: ModelTransformController(), backgroundDefaults: defaults))
+            let host = NSHostingView(rootView: TestAppearance(defaults))
             window.contentView = host
             host.layoutSubtreeIfNeeded()
             return try XCTUnwrap(picker(in: host))
@@ -79,14 +88,12 @@ final class PreviewAppearanceTests: XCTestCase {
     }
 
     @MainActor
-    func testSharedChoiceUpdatesAlreadyOpenPreviewsAndTheirShadows() async throws {
+    func testSharedChoiceUpdatesAlreadyOpenPreviews() async throws {
         let suite = "PreviewAppearanceTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let controllers = [ModelTransformController(), ModelTransformController()]
-        let windows = controllers.map { transform in
-            let host = NSHostingView(rootView: ModelPreviewView(modelEntity: Entity(),
-                transform: transform, backgroundDefaults: defaults))
+        let windows = (0..<2).map { _ in
+            let host = NSHostingView(rootView: TestAppearance(defaults))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
                                   styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: .aqua)
@@ -96,7 +103,6 @@ final class PreviewAppearanceTests: XCTestCase {
         }
         let pickers = try windows.map { try XCTUnwrap(picker(in: XCTUnwrap($0.contentView))) }
         for (index, mode) in [PreviewBackgroundPreference.light, .system, .dark].enumerated() {
-            let light = mode != .dark
             try choose(mode, in: pickers[index % pickers.count])
             let deadline = ContinuousClock.now + .seconds(2)
             while pickers.contains(where: { $0.selectedItem?.representedObject as? String != mode.rawValue }),
@@ -105,7 +111,6 @@ final class PreviewAppearanceTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(10))
             }
             for picker in pickers { XCTAssertEqual(picker.selectedItem?.representedObject as? String, mode.rawValue) }
-            for transform in controllers { XCTAssertEqual(transform.groundShadow.entity.isEnabled, light) }
         }
     }
 
@@ -116,9 +121,7 @@ final class PreviewAppearanceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let key = PreviewBackgroundPreference.key
         defaults.set("system", forKey: key)
-        let transform = ModelTransformController()
-        let host = NSHostingView(rootView: ModelPreviewView(modelEntity: Entity(),
-            transform: transform, backgroundDefaults: defaults))
+        let host = NSHostingView(rootView: TestAppearance(defaults))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .aqua)
@@ -126,20 +129,20 @@ final class PreviewAppearanceTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let control = try XCTUnwrap(picker(in: host))
         XCTAssertEqual(control.selectedItem?.representedObject as? String, "system")
-        XCTAssertTrue(transform.groundShadow.entity.isEnabled)
+        let light = try XCTUnwrap(control.superview?.layer?.backgroundColor)
 
         window.appearance = NSAppearance(named: .darkAqua)
         let deadline = ContinuousClock.now + .seconds(2)
-        while transform.groundShadow.entity.isEnabled, ContinuousClock.now < deadline {
+        while control.superview?.layer?.backgroundColor == light, ContinuousClock.now < deadline {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(control.selectedItem?.representedObject as? String, "system")
-        XCTAssertFalse(transform.groundShadow.entity.isEnabled)
+        XCTAssertNotEqual(control.superview?.layer?.backgroundColor, light)
         XCTAssertEqual(defaults.string(forKey: key), "system")
         try choose(.light, in: control)
         XCTAssertEqual(defaults.string(forKey: key), "light")
-        XCTAssertTrue(transform.groundShadow.entity.isEnabled)
+        XCTAssertEqual(control.superview?.layer?.backgroundColor, light)
     }
 
     func testMigrationPreservesAnExistingSharedChoice() throws {

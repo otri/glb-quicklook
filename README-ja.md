@@ -3,8 +3,9 @@
 [English](README.md) | 日本語
 
 .glb (glTF Binary) を Finder のスペースキーでプレビューする macOS Quick Look 拡張。
-Apple silicon 対応。macOS 26 以降では、対応する KTX2 マテリアルを埋め込んだ静的モデルを GLTFKit2 で読み込み、Metal 4 で直接描画します。アニメーションなどの他のシーンや macOS 15 での表示には RealityKit を使用します。
+Apple silicon 搭載の macOS 26 以降に対応。アプリと Finder 拡張は独自の Metal 4 レンダラーを使用します。静的な三角形メッシュを斜め上から表示し、アンビエントオクルージョンと柔らかな接地影を描画します。単色、埋め込み BasisU/KTX2・ラスターテクスチャ、不透明・マスク・半透明のマテリアルに対応しています。
 
+- GLBQuickLook を GLB の既定アプリに設定すると、Finder のプレビュー欄や Quick Look でモデルをダブルクリックしてアプリで開けます。アプリ内でダブルクリックすると、斜め上の初期視点へ滑らかに戻ります。回転・パン・ズームで途中から操作できます。次のモデルにも最後の視点の角度を引き継ぎます。
 - ドラッグで回転、右ドラッグ、Shift＋ドラッグ、または Command＋ドラッグでパン。
 - トラックパッドでは2本指でスライドしてパン、ピンチでカメラを前後に移動。Magic Mouse ではスクロールでズーム、Command を押しながらスクロールするとパン。
 - プレビュー右上の丸いアイコン、またはアプリの「表示」→「プレビューの背景」から、「システム設定に従う」「ライトモード」「ダークモード」を選べます。設定はアプリと Finder で共有され、開いているプレビューと次に開くモデルに反映されます。
@@ -21,7 +22,7 @@ open /Applications/GLBQuickLook.app   # 初回のみ: Quick Look 拡張の登録
 
 ## ソースからビルド
 
-ビルドには Apple silicon Mac、Metal ツールチェーンを含む Xcode 26 以降、CMake、XcodeGen（`brew install cmake xcodegen`）が必要です。アプリは macOS 15 以降で動作します。
+ビルドには Apple silicon Mac、Metal ツールチェーンを含む Xcode 26 以降、CMake、XcodeGen（`brew install cmake xcodegen`）が必要です。アプリは macOS 26 以降で動作します。
 
 ```bash
 make install   # vendor取得 → xcodegen → xcodebuild → /Applications に配置 → 拡張登録

@@ -30,6 +30,7 @@ if(EXISTS "${KTX}/libktx.a")
     execute_process(COMMAND "${PATCH}" -s -f -p1 -i "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/etc2-metal.patch"
                     WORKING_DIRECTORY "${LOCAL_METAL}" COMMAND_ERROR_IS_FATAL ANY)
     add_library(model_metal STATIC NoGraphics/FileMapping.mm)
+    target_link_libraries(model_metal PUBLIC "-framework CoreGraphics" "-framework IOSurface" "-framework MetalKit" "-framework ImageIO")
     target_include_directories(model_metal PUBLIC "${LOCAL_METAL}/include" "${nographicsapi_SOURCE_DIR}/include"
                                PRIVATE "${LOCAL_METAL}/src" "${nographicsapi_SOURCE_DIR}/src")
     set_target_properties(model_metal PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)

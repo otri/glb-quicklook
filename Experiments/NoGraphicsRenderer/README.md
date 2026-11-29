@@ -1,6 +1,6 @@
 # Experimental rendering runtimes
 
-Use `GLBModelRuntime` for the measured path from an original GLB to a completed Metal frame. It validates the file, uses GLTFKit2 for meshopt geometry, and prepares the embedded textures concurrently. Each eligible ETC1S texture uses the bundled Basis decoder with mip 0 on its owning worker and the remaining mips on one helper. The GPU converts UASTC to ASTC and samples the compressed textures. The supported input has one static indexed triangle primitive and one opaque material with base color, metallic/roughness, and normal maps on UV0.
+Use `GLBModelRuntime` for the measured path from an original GLB to a completed Metal frame. It validates the file, uses GLTFKit2 for meshopt geometry, and prepares the embedded textures concurrently. Each eligible ETC1S texture uses the bundled Basis decoder with mip 0 on its owning worker and the remaining mips on one helper. The GPU converts UASTC to ASTC and samples the compressed textures. The runtime draws static indexed and non-indexed triangle primitives with solid or textured materials, including alpha masks and blending. It supports UV0 base color, metallic/roughness, normal and packed occlusion maps, as well as embedded WebP, JPEG and PNG images.
 
 ## Render an original GLB
 

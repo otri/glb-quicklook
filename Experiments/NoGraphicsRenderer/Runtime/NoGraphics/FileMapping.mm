@@ -1,3 +1,6 @@
+#import <IOSurface/IOSurface.h>
+#import <MetalKit/MetalKit.h>
+#import <ImageIO/ImageIO.h>
 // Extend the pinned Metal backend where its allocation registry and residency set are visible.
 #include "NoGraphicsAPIMetal.mm"
 #include <fcntl.h>
@@ -6,6 +9,63 @@
 #include <unistd.h>
 
 namespace gpu {
+// Embedded WebP, JPEG and PNG use ImageIO and a mipmapped Metal texture.
+Texture *load_raster(Device *device, const uint8_t *bytes, size_t length, bool srgb) {
+    @autoreleasepool {
+        auto data = [NSData dataWithBytesNoCopy:const_cast<uint8_t *>(bytes) length:length freeWhenDone:NO];
+        auto source = CGImageSourceCreateWithData((CFDataRef)data, nullptr);
+        if (!source) return nullptr;
+        auto image = CGImageSourceCreateImageAtIndex(source, 0, nullptr);
+        CFRelease(source);
+        if (!image) return nullptr;
+        auto loader = [[MTKTextureLoader alloc] initWithDevice:device->metal];
+        auto options = @{MTKTextureLoaderOptionSRGB: @(srgb), MTKTextureLoaderOptionGenerateMipmaps: @YES,
+                         MTKTextureLoaderOptionTextureUsage: @(MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView)};
+        auto texture = [loader newTextureWithCGImage:image options:options error:nullptr];
+        [loader release];
+        CGImageRelease(image);
+        if (!texture) return nullptr;
+        Format format;
+        switch (texture.pixelFormat) {
+            case MTLPixelFormatRGBA8Unorm: format = Format::rgba8_unorm; break;
+            case MTLPixelFormatRGBA8Unorm_sRGB: format = Format::rgba8_srgb; break;
+            case MTLPixelFormatBGRA8Unorm: format = Format::bgra8_unorm; break;
+            case MTLPixelFormatBGRA8Unorm_sRGB: format = Format::bgra8_srgb; break;
+            default: [texture release]; return nullptr;
+        }
+        add_resident(device, texture);
+        return new Texture{.device = device, .texture = texture, .desc = {
+            .extent = {uint32(texture.width), uint32(texture.height), 1},
+            .mip_levels = uint32(texture.mipmapLevelCount), .format = format, .usage = TextureUsage::sampled}};
+    }
+}
+
+void release_raster(Texture *texture) {
+    remove_resident(texture->device, texture->texture);
+    [texture->texture release];
+    delete texture;
+}
+
+// Core Animation retains the completed IOSurface for the remote Finder view.
+RenderView *surface_view(Device *device, void *surface, uint32x2 *size) {
+    auto io = static_cast<IOSurfaceRef>(surface);
+    if (!io || IOSurfaceGetPixelFormat(io) != 'BGRA') return nullptr;
+    *size = {uint32(IOSurfaceGetWidth(io)), uint32(IOSurfaceGetHeight(io))};
+    auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB
+        width:size->x height:size->y mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = MTLTextureUsageRenderTarget;
+    auto texture = [device->metal newTextureWithDescriptor:desc iosurface:io plane:0];
+    if (!texture) return nullptr;
+    add_resident(device, texture);
+    return new RenderView{.texture = texture};
+}
+
+void release_surface_view(Device *device, RenderView *view) {
+    remove_resident(device, view->texture);
+    destroy_render_view(view);
+}
+
 // The Metal buffer takes ownership of the mapping only on success.
 GpuHeap import_mapping(Device *device, void *bytes, size_t size) {
     size_t page = getpagesize();

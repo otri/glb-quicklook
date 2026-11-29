@@ -16,9 +16,9 @@ if(TARGET model_gpu AND EXISTS "${VENDOR}/GLTFKit2.framework")
     add_library(frame_diagnostics STATIC Frames/FrameDiagnostics.cpp)
     target_link_libraries(frame_diagnostics PRIVATE model_gpu)
     target_include_directories(frame_diagnostics PRIVATE "${KTX}/Headers")
-    set(SWIFT_SOURCES Frames/ModelCLI.swift Frames/RealityFrame.swift Frames/DirectComparison.swift Frames/TextureProfile.swift Frames/SplitComparison.swift
+    set(SWIFT_SOURCES Frames/ModelCLI.swift Frames/VerifyModels.swift Frames/RealityFrame.swift Frames/DirectComparison.swift Frames/TextureProfile.swift Frames/SplitComparison.swift
         "${REPO}/Shared/ViewerModelError.swift" "${REPO}/Shared/GLBPreflight.swift" "${REPO}/Shared/ModelLoadBudget.swift"
-        "${REPO}/Shared/ModelLoader.swift" "${REPO}/Shared/EntitySanitizer.swift" "${REPO}/Shared/EntityFraming.swift"
+        "${REPO}/Shared/ModelTransform.swift" "${REPO}/Shared/ModelLoadStage.swift" Frames/RealityModelLoader.swift "${REPO}/Shared/EntityFraming.swift"
         "${REPO}/ThirdParty/GLTFKit2/GLTFAccessorArrays.swift" "${REPO}/ThirdParty/GLTFKit2/GLTFRealityKit.swift" "${REPO}/ThirdParty/GLTFKit2/GLTFAnimationHelpers.swift")
     list(TRANSFORM SWIFT_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" REGEX "^[^/]")
     add_custom_command(OUTPUT "${RENDERER_BIN}/glb-model-frame"
@@ -27,7 +27,7 @@ if(TARGET model_gpu AND EXISTS "${VENDOR}/GLTFKit2.framework")
             -import-objc-header "${CMAKE_CURRENT_SOURCE_DIR}/Frames/FrameDiagnostics.h" -I "${RUNTIME_SOURCE}/NoGraphics"
             -I "${RUNTIME_BUILD}" -F "${VENDOR}" -Xlinker -rpath -Xlinker "${VENDOR}" -framework GLTFKit2
             ${SWIFT_SOURCES} "${RUNTIME_BUILD}/libGLBModelRuntime.a" "${RUNTIME_BUILD}/libMappedGLB.a" $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
-            -lc++ -framework Metal -framework QuartzCore -o "${RENDERER_BIN}/glb-model-frame"
+            -lc++ -framework Metal -framework MetalKit -framework ImageIO -framework IOSurface -framework QuartzCore -o "${RENDERER_BIN}/glb-model-frame"
         DEPENDS glb_model mapped_geometry "${RUNTIME_BUILD}/libGLBModelRuntime.a" "${RUNTIME_BUILD}/libMappedGLB.a" ${SWIFT_SOURCES} Frames/FrameDiagnostics.h "${RUNTIME_SOURCE}/NoGraphics/ModelGPU.h" $<TARGET_FILE:frame_diagnostics> $<TARGET_FILE:model_gpu> $<TARGET_FILE:model_metal> "${KTX}/libktx.a"
         VERBATIM)
     add_custom_target(glb-model-frame DEPENDS "${RENDERER_BIN}/glb-model-frame")

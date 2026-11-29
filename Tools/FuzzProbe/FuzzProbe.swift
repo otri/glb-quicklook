@@ -1,5 +1,5 @@
 import Foundation
-import RealityKit
+import simd
 
 /// One process exercises valid -> candidate -> valid through the shared loader.
 /// The Python parent enforces budgets and classifies process failures.
@@ -7,7 +7,7 @@ import RealityKit
 struct FuzzProbe {
     enum VerificationError: Error {
         case nonfiniteTransform
-        case importedCamera
+        case presentation
     }
 
     static func emit(_ text: String) {
@@ -17,22 +17,13 @@ struct FuzzProbe {
     @MainActor
     static func attempt(_ url: URL, phase: String) async throws -> [String: Any] {
         emit("FUZZ_PHASE " + phase)
-        let entity = try await loadViewerEntity(from: url) { emit("FUZZ_STAGE " + String(describing: $0)) }
-        var stack = [entity]
-        while let node = stack.popLast() {
-            let matrix = node.transform.matrix
-            for column in [matrix.columns.0, matrix.columns.1, matrix.columns.2, matrix.columns.3] {
-                guard (0..<4).allSatisfy({ column[$0].isFinite }) else {
-                    throw VerificationError.nonfiniteTransform
-                }
-            }
-            guard !node.components.has(PerspectiveCameraComponent.self),
-                  !node.components.has(OrthographicCameraComponent.self) else {
-                throw VerificationError.importedCamera
-            }
-            stack.append(contentsOf: node.children)
-        }
-        let extent = entity.visualBounds(relativeTo: nil).extents
+        let preview = try await loadPreview(url) { emit("FUZZ_STAGE " + String(describing: $0)) }
+        let extent = preview.extents
+        guard extent.x.isFinite, extent.y.isFinite, extent.z.isFinite else { throw VerificationError.nonfiniteTransform }
+        let size = CGSize(width: 128, height: 128)
+        let camera = ModelTransformController()
+        camera.fit(extents: extent, in: size)
+        guard preview.draw(size: size, camera: camera, light: true) else { throw VerificationError.presentation }
         return ["loaded": true, "has_geometry": extent.x.isFinite && extent.y.isFinite
                 && extent.z.isFinite && max(extent.x, max(extent.y, extent.z)) > 0]
     }

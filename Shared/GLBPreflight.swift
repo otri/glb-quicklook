@@ -287,7 +287,7 @@ enum GLBPreflight {
                 }
             }
         }
-        // Each mesh node currently creates its own RealityKit mesh. Count
+        // Each mesh instance expands its own vertex and index ranges. Count
         // instances and expanded vertices/indices even for compressed buffers.
         var meshBytes = [Double]()
         for mesh in meshes {

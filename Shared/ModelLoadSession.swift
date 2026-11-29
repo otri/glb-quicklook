@@ -1,17 +1,15 @@
-import RealityKit
 import SwiftUI
 
 typealias ModelLoadReporter = @Sendable (ModelLoadStage) -> Void
-typealias PreviewEntityLoader = @MainActor (URL, ModelLoadReporter?) async throws -> Entity
+typealias PreviewLoader = (URL, ModelLoadReporter) async throws -> DirectModelPreview
 
 @MainActor @Observable
 final class ModelLoadSession {
     enum Phase {
         case waiting, loading, cancelled
-        case loaded(Entity), direct(DirectModelPreview), failed(Error)
+        case direct(DirectModelPreview), failed(Error)
     }
 
-    private let url: URL
     private(set) var phase = Phase.waiting
     private(set) var stage = ModelLoadStage.preflight
     let presentable: AsyncStream<Void>
@@ -19,8 +17,7 @@ final class ModelLoadSession {
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var delay: Task<Void, Never>?
 
-    init(url: URL, loader: PreviewEntityLoader? = nil) {
-        self.url = url
+    init(url: URL, loader: @escaping PreviewLoader = loadPreview) {
         (presentable, ready) = AsyncStream.makeStream()
         delay = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
@@ -34,11 +31,7 @@ final class ModelLoadSession {
                 let report: ModelLoadReporter = { [weak self] stage in
                     Task { @MainActor in self?.stage = stage }
                 }
-                if let loader {
-                    result = .loaded(try await loader(url, report))
-                } else {
-                    result = try await loadPreview(url, progress: report)
-                }
+                result = .direct(try await loader(url, report))
             } catch is CancellationError {
                 result = .cancelled
             } catch {
@@ -51,19 +44,9 @@ final class ModelLoadSession {
         }
     }
 
-    func recoverPresentation(_ preview: DirectModelPreview) {
+    func presentationFailed(_ preview: DirectModelPreview) {
         guard case .direct(let current) = phase, current === preview else { return }
-        phase = .loading
-        let url = self.url
-        worker = Task { [weak self] in
-            do {
-                let entity = try await loadViewerEntity(from: url)
-                try Task.checkCancellation()
-                self?.phase = .loaded(entity)
-            } catch {
-                if !Task.isCancelled { self?.phase = .failed(error) }
-            }
-        }
+        phase = .failed(GLBModelError("Metal could not present the model in this window."))
     }
 
     func cancel() {
@@ -86,7 +69,9 @@ final class ModelLoadSession {
 
 struct ModelLoadContent: View {
     let session: ModelLoadSession
-    @State private var transform = ModelTransformController()
+    var handlesCameraReset = true
+    @State private var transform = ModelTransformController(poseDefaults: PreviewPreferences.shared)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         switch session.phase {
@@ -104,9 +89,9 @@ struct ModelLoadContent: View {
                 Button("Cancel") { session.cancel() }
             }
         case .direct(let preview):
-            DirectPreviewContent(preview: preview, transform: transform) { session.recoverPresentation(preview) }
-        case .loaded(let entity):
-            ModelPreviewView(modelEntity: entity, transform: transform)
+            DirectPreviewContent(preview: preview, transform: transform,
+                                 onDoubleClick: handlesCameraReset ? { transform.reset(animated: !reduceMotion) } : nil,
+                                 unavailable: { session.presentationFailed(preview) })
         case .failed(let error):
             VStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")

@@ -72,7 +72,7 @@ def matches(expected, result):
     if expected == "reject":
         return case["loaded"] is False
     if expected in {"render", "render_without_imported_camera"}:
-        # The probe checks finite transforms and camera removal on every load.
+        # The probe fits the viewer camera and completes a Metal frame on every load.
         return case["loaded"] is True and case.get("has_geometry") is True
     if expected in {"empty_or_reject", "finite_or_reject"}:
         return True
@@ -109,7 +109,7 @@ def main():
     report = {"date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
               "architecture": platform.machine(), "macos": platform.mac_ver()[0],
               "framework_revision": (ROOT / "vendor/otri/current").resolve().name,
-              "converter_revision": "e69e354c4f31ea07b7816b8cbe2ddb28e897d073 with local overlay",
+              "renderer": "GLBModelRuntime / Metal",
               "timeout_seconds": args.timeout, "rss_limit_bytes": limit,
               "baseline": baseline, "cases": []}
     for case in manifest["cases"]:

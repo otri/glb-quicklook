@@ -54,7 +54,7 @@ struct Studio {
     }
 }
 
-private func save(_ rgba: [UInt8], to url: URL) throws {
+func save(_ rgba: [UInt8], to url: URL) throws {
     guard let provider = CGDataProvider(data: Data(rgba) as CFData),
           let image = CGImage(width: Studio.width, height: Studio.height, bitsPerComponent: 8,
                               bitsPerPixel: 32, bytesPerRow: Studio.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -84,6 +84,7 @@ private func renderModel(_ url: URL, mode: String, diagnostic: UInt32, studio: S
     clock.mark("geometry")
     var mipChecks: [() -> Bool] = []
     let textures = try scene.textures(for: studio.material(diagnostic: diagnostic))
+    try textures.bindDrawRanges(to: gpu)
     var bindings = textures.bindings
     for (index, image) in textures.images.enumerated() {
         let slot = UInt32(index)
@@ -127,6 +128,17 @@ struct ModelCLI {
     @MainActor static func main() async {
         do {
             var args = CommandLine.arguments
+            if args.dropFirst().first == "verify-models" {
+                try verifyModels(snapshot: args.count == 3 ? URL(fileURLWithPath: args[2]) : nil)
+                return
+            }
+            if args.dropFirst().first == "profile-effects" {
+                guard args.count == 5, let w = Int(args[3]), let h = Int(args[4]) else {
+                    throw FrameError("Usage: glb-model-frame profile-effects model.glb width height")
+                }
+                try profileEffects(URL(fileURLWithPath: args[2]), width: w, height: h)
+                return
+            }
             if let path = args.dropFirst().first, URL(fileURLWithPath: path).pathExtension.lowercased() == "glb" {
                 args.insert("direct", at: 1)
             }
