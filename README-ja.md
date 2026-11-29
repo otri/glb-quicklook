@@ -3,7 +3,7 @@
 [English](README.md) | 日本語
 
 .glb (glTF Binary) を Finder のスペースキーでプレビューする macOS Quick Look 拡張。
-RealityKit + GLTFKit2 によるネイティブ実装 (WebView なし・自動回転なし)。
+Apple silicon 対応。macOS 26 以降では、対応する KTX2 マテリアルを埋め込んだ静的モデルを GLTFKit2 で読み込み、Metal 4 で直接描画します。アニメーションなどの他のシーンや macOS 15 での表示には RealityKit を使用します。
 
 - ドラッグで回転、右ドラッグ、Shift＋ドラッグ、または Command＋ドラッグでパン。
 - トラックパッドでは2本指でスライドしてパン、ピンチでカメラを前後に移動。Magic Mouse ではスクロールでズーム、Command を押しながらスクロールするとパン。
@@ -21,7 +21,7 @@ open /Applications/GLBQuickLook.app   # 初回のみ: Quick Look 拡張の登録
 
 ## ソースからビルド
 
-要件: macOS 15+ / Xcode / xcodegen (`brew install xcodegen`)
+ビルドには Apple silicon Mac、Metal ツールチェーンを含む Xcode 26 以降、CMake、XcodeGen（`brew install cmake xcodegen`）が必要です。アプリは macOS 15 以降で動作します。
 
 ```bash
 make install   # vendor取得 → xcodegen → xcodebuild → /Applications に配置 → 拡張登録

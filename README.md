@@ -3,7 +3,7 @@
 English | [日本語](README-ja.md)
 
 A macOS Quick Look extension that previews .glb (glTF Binary) files with the spacebar in Finder.
-Native implementation with RealityKit + GLTFKit2 — no WebView, no auto-rotation.
+Runs on Apple silicon. On macOS 26 and later, compatible static models with embedded KTX2 materials load through GLTFKit2 and render directly to Metal 4. RealityKit handles other scenes, including animations, and previews on macOS 15.
 
 - Drag to orbit. Right-drag, Shift-drag, or Command-drag to pan.
 - On a trackpad, slide two fingers to pan and pinch to dolly closer or farther away. On a Magic Mouse, scroll to zoom or hold Command while scrolling to pan.
@@ -21,7 +21,7 @@ open /Applications/GLBQuickLook.app   # first time only: registers the Quick Loo
 
 ## Build from source
 
-Requirements: macOS 15+ / Xcode / xcodegen (`brew install xcodegen`)
+Building requires an Apple silicon Mac, Xcode 26 or later with the Metal toolchain, CMake and XcodeGen (`brew install cmake xcodegen`). The built viewer supports macOS 15 and later.
 
 ```bash
 make install   # fetch vendor deps → xcodegen → xcodebuild → copy to /Applications → register
@@ -44,7 +44,7 @@ The [targeted fuzz corpus](TestAssets/Fuzz/README.md) includes intentional parse
 mesh, texture, and framing cases plus valid recovery controls. Regenerate it with
 `make fuzz-fixtures`; run the isolated loader and recovery checks with `make fuzz-test`.
 
-The [experimental NoGraphicsAPI renderer](Experiments/NoGraphicsRenderer/README.md) loads supported original GLBs and renders them offscreen on Apple silicon.
+The viewer shares its [GLB loader and NoGraphicsAPI renderer](Experiments/NoGraphicsRenderer/README.md) with the offscreen benchmark harness.
 
 ## License
 

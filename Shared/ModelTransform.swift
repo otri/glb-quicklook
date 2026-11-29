@@ -9,6 +9,7 @@ final class ModelTransformController {
     private(set) var zoom: Float = 1
     private(set) var yaw: Float = 0
     private(set) var pitch: Float = 0
+    var cameraDidChange: (() -> Void)?
     private var pan = SIMD2<Float>.zero
     private var fittedDistance: Float = 2
     private weak var framedModel: Entity?
@@ -29,6 +30,11 @@ final class ModelTransformController {
             extents = model.visualBounds(relativeTo: nil).extents
             framedModel = model
         }
+        fit(extents: extents, in: viewport)
+    }
+
+    func fit(extents: SIMD3<Float>, in viewport: CGSize) {
+        guard viewport.width > 0, viewport.height > 0 else { return }
         let aspect = Float(viewport.width / viewport.height)
         let halfHeight = max(extents.y, extents.x / aspect) / 2
         let halfAngle = camera.camera.fieldOfViewInDegrees * .pi / 360
@@ -60,5 +66,6 @@ final class ModelTransformController {
             * simd_quatf(angle: -pitch, axis: [1, 0, 0])
         camera.orientation = orientation
         camera.position = orientation.act(SIMD3<Float>(pan.x, pan.y, fittedDistance) / zoom)
+        cameraDidChange?()
     }
 }

@@ -8,6 +8,11 @@ options:
 
 settings:
   base:
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: NO
+    SWIFT_INCLUDE_PATHS: '$(inherited) "$(PROJECT_DIR)/Experiments/NoGraphicsRenderer/Runtime/NoGraphics"'
+    SWIFT_OBJC_BRIDGING_HEADER: Shared/ViewerGPUBridge.h
+    HEADER_SEARCH_PATHS: '$(inherited) "$(PROJECT_DIR)/Experiments/NoGraphicsRenderer/Runtime/NoGraphics"'
     SWIFT_VERSION: "5.10"
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
@@ -25,7 +30,21 @@ schemes:
     test:
       targets: [UnitTests]
 
-# The Makefile builds a universal macOS framework from the pinned fork revision.
+# The Makefile builds an arm64 macOS framework from the pinned fork revision.
+aggregateTargets:
+  ViewerRenderer:
+    targets: []
+    buildScripts:
+      - name: Build Metal renderer
+        script: |
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          cmake --build "$PROJECT_DIR/build/viewer-runtime" --target model_gpu --parallel
+        basedOnDependencyAnalysis: false
+        shell: /bin/bash
+    settings:
+      base:
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+
 targets:
   GLBQuickLook:
     type: application
@@ -41,8 +60,11 @@ targets:
       - GLBQuickLook
       - Localization
       - Shared
+      - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
       - path: ThirdParty/GLTFKit2
         includes: ["*.swift"]
+      - path: ThirdParty/RendererNotices.txt
+        buildPhase: resources
       - path: ThirdParty/GLTFKit2/LICENSE
         buildPhase: resources
     info:
@@ -66,6 +88,11 @@ targets:
               public.filename-extension: [glb]
               public.mime-type: [model/gltf-binary]
     dependencies:
+      - target: ViewerRenderer
+      - framework: build/viewer-runtime/Runtime/libmodel_gpu.dylib
+        embed: true
+        link: false
+        codeSign: true
       - target: PreviewExtension
         embed: true
       # GLTFKit2 は動的フレームワーク。ホスト側に embed し、appex は dyld の
@@ -80,6 +107,7 @@ targets:
       - PreviewExtension
       - Localization
       - Shared
+      - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
       - path: ThirdParty/GLTFKit2
         includes: ["*.swift"]
     settings:
@@ -121,6 +149,7 @@ targets:
     sources:
       - Tests
       - Shared
+      - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
       - path: ThirdParty/GLTFKit2
         includes: ["*.swift"]
       - PreviewExtension/PreviewViewController.swift
@@ -131,6 +160,11 @@ targets:
       - path: GLBQuickLook/WelcomeCube.glb
         buildPhase: resources
     dependencies:
+      - target: ViewerRenderer
+      - framework: build/viewer-runtime/Runtime/libmodel_gpu.dylib
+        embed: true
+        link: false
+        codeSign: true
       - framework: vendor/otri/current/GLTFKit2.framework
         embed: true
 
@@ -140,6 +174,7 @@ targets:
     sources:
       - Tools/FuzzProbe
       - Shared
+      - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
       - path: ThirdParty/GLTFKit2
         includes: ["*.swift"]
     settings:

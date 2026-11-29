@@ -89,7 +89,7 @@ struct ModelPreviewView: View {
 
 // Finder presents the preview in a remote view. Keep the backdrop and its
 // control on the same AppKit surface so one event updates both directly.
-private struct PreviewAppearance<Scene: View>: NSViewRepresentable {
+struct PreviewAppearance<Scene: View>: NSViewRepresentable {
     let scene: Scene
     @Binding var mode: PreviewBackgroundPreference
     let systemIsLight: Bool

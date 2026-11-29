@@ -37,6 +37,8 @@ typedef struct {
 extern "C" {
 #endif
 ModelGPU *model_create(uint32_t width, uint32_t height);
+// Create a presenter for a CAMetalLayer on macOS 26+. Serialize drawing and layer resizes.
+ModelGPU *model_create_presenter(void *metalLayer);
 // Drop the completed scene while retaining pipelines, queue and render targets.
 bool model_clear_scene(ModelGPU *gpu);
 void model_destroy(ModelGPU *gpu);

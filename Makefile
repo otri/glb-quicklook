@@ -5,7 +5,7 @@ FIXTURE_BASE := https://github.com/KhronosGroup/glTF-Sample-Assets/raw/main/Mode
 GLTFKIT2_REVISION := 5e7ba313760399019087b68fa370f34ff4599563
 GLTFKIT2_REPOSITORY := https://github.com/otri/GLTFKit2.git
 GLTFKIT2_LOCAL ?= ../GLTFKit2
-GLTFKIT2_BUILD := vendor/otri/$(GLTFKIT2_REVISION)
+GLTFKIT2_BUILD := vendor/otri/$(GLTFKIT2_REVISION)-arm64
 GLTFKIT2_SOURCE := $(GLTFKIT2_BUILD)/source
 
 .PHONY: gen build install test ql reset fixtures fuzz-fixtures fuzz-fixtures-check fuzz-test vendor release release-check
@@ -20,14 +20,21 @@ $(GLTFKIT2_BUILD)/.built: Makefile
 	git -C "$(GLTFKIT2_SOURCE)" checkout --quiet --detach "$(GLTFKIT2_REVISION)"
 	xcodebuild -project "$(GLTFKIT2_SOURCE)/GLTFKit2/GLTFKit2.xcodeproj" -scheme GLTFKit2 \
 		-configuration Release -destination 'generic/platform=macOS' -derivedDataPath "$(GLTFKIT2_BUILD)/derived" \
-		ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO BUILD_LIBRARY_FOR_DISTRIBUTION=YES build
+		MACOSX_DEPLOYMENT_TARGET=15.0 ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO BUILD_LIBRARY_FOR_DISTRIBUTION=YES build
 	ditto "$(GLTFKIT2_BUILD)/derived/Build/Products/Release/GLTFKit2.framework" "$(GLTFKIT2_BUILD)/GLTFKit2.framework"
 	touch "$@"
 
 vendor: $(GLTFKIT2_BUILD)/.built
-	ln -sfn "$(GLTFKIT2_REVISION)" vendor/otri/current
+	ln -sfn "$(GLTFKIT2_REVISION)-arm64" vendor/otri/current
 
-gen: vendor
+.PHONY: renderer
+renderer: vendor
+	cmake -S Experiments/NoGraphicsRenderer -B build/viewer-runtime -DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_OSX_ARCHITECTURES=arm64 -DGLB_VIEWER_LIBRARY=ON -DBUILD_TESTING=OFF \
+		$(if $(wildcard build/nographics-source/CMakeLists.txt),-DFETCHCONTENT_SOURCE_DIR_NOGRAPHICSAPI="$(CURDIR)/build/nographics-source")
+	cmake --build build/viewer-runtime --target model_gpu --parallel
+
+gen: renderer
 	xcodegen generate
 
 build: gen

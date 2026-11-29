@@ -27,6 +27,11 @@ enum ModelLoadStage: Sendable {
 @MainActor
 func loadViewerEntity(from url: URL, progress: (@Sendable (ModelLoadStage) -> Void)?) async throws -> Entity {
     let entity = try await ViewerGLTFRealityKitLoader.load(from: url, progress: progress)
+    return try finishViewerEntity(entity, progress: progress)
+}
+
+@MainActor
+func finishViewerEntity(_ entity: Entity, progress: (@Sendable (ModelLoadStage) -> Void)?) throws -> Entity {
     try Task.checkCancellation()
     // glTF 内蔵カメラはズームを打ち消すため除去 (カメラはビュー側で制御する)
     progress?(.sanitization)

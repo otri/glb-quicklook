@@ -5,11 +5,12 @@ import Foundation
 /// before GLTFKit2 constructs or traverses its object graph. This is a focused
 /// safety check, not a complete implementation of the glTF specification.
 enum GLBPreflight {
-    static func validate(url: URL, budget: ModelLoadBudget = ModelLoadBudget()) throws {
+    @discardableResult
+    static func validate(url: URL, budget: ModelLoadBudget = ModelLoadBudget()) throws -> [String: Any] {
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         try budget.reserve(ram: Double(size) * 2)
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        try validate(data: data, baseURL: url, budget: budget)
+        return try validatedContents(data: data, baseURL: url, budget: budget).document
     }
 
     static func validate(data: Data, baseURL: URL, budget: ModelLoadBudget = ModelLoadBudget()) throws {

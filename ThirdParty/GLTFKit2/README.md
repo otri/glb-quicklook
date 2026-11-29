@@ -1,6 +1,6 @@
 # GLTFKit2 RealityKit converter source overlay
 
-The app builds its universal macOS framework from the exact Git commit of
+The app builds its arm64 macOS framework from the exact Git commit of
 [otri/GLTFKit2](https://github.com/otri/GLTFKit2) pinned in the Makefile. A sibling GLTFKit2 checkout containing the commit can supply it locally. Both targets compile a local copy of its RealityKit converter, named
 `ViewerGLTFRealityKitLoader`, to propagate conversion failures without changing
 the framework's existing public ABI or publishing a forked binary.

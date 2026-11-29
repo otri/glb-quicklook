@@ -10,7 +10,7 @@ class PreviewViewController: NSViewController, QLPreviewingController {
     private static let logger = Logger(subsystem: "jp.trapple.GLBQuickLook", category: "preview")
 
     // Internal seam for deterministic request ordering in lifecycle tests.
-    var entityLoader: PreviewEntityLoader = loadViewerEntity
+    var entityLoader: PreviewEntityLoader?
     private var pendingLoad: ModelLoadSession?
     private var loadingView: NSView?
     private var requestID: UUID?
@@ -63,7 +63,7 @@ class PreviewViewController: NSViewController, QLPreviewingController {
         case .loaded(let result):
             entity = result
             pendingLoad = nil
-        case .failed(ViewerModelError.insufficientMemory), .failed(ViewerModelError.insufficientGraphicsMemory), .loading:
+        case .direct, .failed(ViewerModelError.insufficientMemory), .failed(ViewerModelError.insufficientGraphicsMemory), .loading:
             let host = NSHostingView(rootView: ModelLoadContent(session: load))
             host.frame = view.bounds
             host.autoresizingMask = [.width, .height]

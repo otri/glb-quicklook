@@ -385,6 +385,11 @@ public class ViewerGLTFRealityKitLoader {
         progress?(.preflight)
         defer { withExtendedLifetime(budget) {} }
         try GLBPreflight.validate(url: url, budget: budget)
+        return try await loadValidated(from: url, budget: budget, progress: progress)
+    }
+
+    static func loadValidated(from url: URL, budget: ModelLoadBudget,
+                              progress: (@Sendable (ModelLoadStage) -> Void)?) async throws -> RealityKit.Entity {
         try Task.checkCancellation()
         progress?(.parsing)
         let asset = try GLTFAsset(url: url)

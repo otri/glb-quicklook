@@ -58,3 +58,20 @@ fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buff
     return float4(m.keyLight.w * illuminate(n, v, m.keyLight.xyz, base, rm.x, rm.y)
                 + m.fillLight.w * illuminate(n, v, m.fillLight.xyz, base, rm.x, rm.y), 1);
 }
+
+// Project the indexed silhouette onto the ground just below the normalized model.
+vertex float4 shadowVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)]]) {
+    float3 p;
+    if (draw.stride) {
+        p = *reinterpret_cast<device const packed_float3 *>(draw.vertices + ulong(id) * draw.stride);
+        p = p * draw.scale.xyz + draw.translation.xyz;
+    } else {
+        p = reinterpret_cast<device const Vertex *>(draw.vertices)[id].position.xyz;
+    }
+    float floorY = draw.mat.factors.w;
+    p.xz += (p.y - floorY) * float2(0.5, -0.5);
+    p.y = floorY;
+    return draw.mat.clipFromWorld * float4(p, 1);
+}
+
+fragment float4 shadowFragment() { return float4(0.52, 0.52, 0.52, 1); }

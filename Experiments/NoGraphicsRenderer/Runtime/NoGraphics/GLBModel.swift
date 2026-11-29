@@ -3,7 +3,7 @@ import Foundation
 import GLTFKit2
 import simd
 
-private struct GLBModelError: LocalizedError {
+struct GLBModelError: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
 }
@@ -67,15 +67,21 @@ private struct ImageKey: Hashable {
 
 /// A validated original GLB with one static triangle primitive and an opaque three-map material.
 public final class GLBModel {
-    private let budget = ModelLoadBudget()
+    private let budget: ModelLoadBudget
     private let primitive: GLTFPrimitive
     private let world: simd_float4x4
     private let pbr: GLTFPBRMetallicRoughnessParams
     private let maps: [GLTFTextureParams]
 
-    public init(_ url: URL, preflightComplete: () -> Void = {}) throws {
+    public convenience init(_ url: URL, preflightComplete: () -> Void = {}) throws {
+        let budget = ModelLoadBudget()
         try GLBPreflight.validate(url: url, budget: budget)
         preflightComplete()
+        try self.init(validatedURL: url, budget: budget)
+    }
+
+    init(validatedURL url: URL, budget: ModelLoadBudget) throws {
+        self.budget = budget
         try Task.checkCancellation()
         let asset = try GLTFAsset(url: url)
         let (primitive, world) = try modelNode(asset)
