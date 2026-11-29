@@ -18,7 +18,7 @@ typedef struct {
 } ModelMaterial;
 
 typedef enum { ModelRGBA8, ModelASTC4x4, ModelETC2RGB } ModelImageFormat;
-typedef enum { ModelNative, ModelLibKTX, ModelMetal } ModelConverter;
+typedef enum { ModelNative, ModelLibKTX, ModelMetal, ModelSplitCPU } ModelConverter;
 typedef struct {
     ModelImageFormat format;
     ModelConverter converter;
@@ -52,10 +52,24 @@ typedef struct {
 bool model_bind_mapped(ModelGPU *gpu, const ModelMappedGeometry *geometry);
 bool model_image(ModelGPU *gpu, uint32_t slot, const uint8_t *bytes, size_t length, bool srgb, bool astc, bool gpuUASTC, bool preferETC);
 bool model_draw(ModelGPU *gpu, const ModelMaterial *material, simd_float4 background);
+// Batch preparation for independent embedded textures. GPU resource creation stays on the calling thread.
+typedef enum { ModelBatchLibKTX, ModelBatchSplitCPU, ModelBatchSplitMetal } ModelBatchMode;
+// discardAlpha opts in to RGB for an ETC1S map whose alpha has no material semantics.
+typedef struct { const uint8_t *bytes; size_t length; bool srgb, discardAlpha; } ModelTextureSource;
+typedef struct {
+    ModelUploadInfo upload;
+    double tablesMS, indicesMS, largestMipMS;
+} ModelTextureTiming;
+bool model_batch_available(ModelBatchMode mode);
+// Source pointers stay borrowed through return. Slots [0,count) must be empty. Clear the scene after failure.
+bool model_image_batch(ModelGPU *gpu, const ModelTextureSource *sources, uint32_t count,
+                       ModelBatchMode mode, ModelTextureTiming *timings);
 // Optional instrumentation for clients that collect upload and GPU timings.
 bool model_image_with_info(ModelGPU *gpu, uint32_t slot, const uint8_t *bytes, size_t length,
                            bool srgb, bool astc, bool gpuUASTC, bool preferETC, ModelUploadInfo *info);
 bool model_draw_with_timestamps(ModelGPU *gpu, const ModelMaterial *material, simd_float4 background);
+// Separate diagnostic draw bracketing ETC1S pack dispatches only. Returns after GPU completion.
+bool model_draw_measuring_etc_pack(ModelGPU *gpu, const ModelMaterial *material, simd_float4 background, double *packMS);
 bool model_draw_times(ModelGPU *gpu, ModelDrawTimes *times);
 // Copy one uploaded mip in its native pixel format. Length must equal its encoded size.
 bool model_read_mip(ModelGPU *gpu, uint32_t slot, uint32_t level, uint8_t *bytes, size_t length);

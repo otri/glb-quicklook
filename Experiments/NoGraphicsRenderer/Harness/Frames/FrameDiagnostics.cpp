@@ -11,6 +11,7 @@
 void report_upload(uint32_t slot, bool srgb, const ModelUploadInfo *info) {
     const char *format = info->format == ModelETC2RGB ? "etc2rgb" : (info->format == ModelASTC4x4 ? "astc4x4" : "rgba8");
     const char *converter = info->converter == ModelMetal ? "metal" : (info->converter == ModelLibKTX ? "libktx" : "native");
+    if (info->converter == ModelSplitCPU) converter = "split-cpu";
     std::printf("image slot=%u converter=%s format=%s_%s levels=%u payload_bytes=%zu staging_bytes=%zu load_ms=%.3f transcode_ms=%.3f stage_ms=%.3f\n",
                 slot, converter, format, srgb ? "srgb" : "linear", info->levels, info->payloadBytes, info->stagingBytes,
                 info->loadMS, info->transcodeMS, info->stageMS);

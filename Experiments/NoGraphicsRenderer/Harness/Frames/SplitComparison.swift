@@ -1,0 +1,158 @@
+import Foundation
+import simd
+
+private enum Route: String, CaseIterable {
+    case serial, workers, splitCPU, splitMetal, opaqueWorkers, opaqueMetal
+    var mode: ModelBatchMode {
+        switch self {
+        case .splitCPU: ModelBatchSplitCPU
+        case .splitMetal, .opaqueMetal: ModelBatchSplitMetal
+        default: ModelBatchLibKTX
+        }
+    }
+    var ignoreAlpha: Bool { self == .opaqueWorkers || self == .opaqueMetal }
+}
+
+private struct MapSource {
+    let bytes: Data
+    let offset, length: Int
+    let srgb: Bool
+}
+
+private struct SliceTime: Encodable {
+    let format: String
+    let tablesMS, indicesMS, largestMipMS, stageMS, transcodeMS, copyMS: Double
+    init(_ t: ModelTextureTiming) {
+        format = t.upload.format == ModelETC2RGB ? "ETC2 RGB" : "ASTC 4x4"
+        tablesMS = t.tablesMS
+        indicesMS = t.indicesMS
+        largestMipMS = t.largestMipMS
+        transcodeMS = t.upload.transcodeMS
+        copyMS = t.upload.copyMS
+        stageMS = t.upload.stageMS
+    }
+}
+
+private struct Observation: Encodable {
+    let frame: FrameTime
+    let maps: [SliceTime]
+    var gpuPackMS: Double? = nil
+}
+private struct ProductRun: Encodable {
+    let id: String
+    let round: Int
+    let routes: [String: Observation]
+    let maxSameFormatMAE, opaqueForegroundMAE, minSilhouetteIoU: Double
+    let opaqueMaxChannelError: Int
+    let diagnosticPackMS: Double
+}
+
+private func batchFrame(_ url: URL, _ gpu: OpaquePointer, _ studio: Studio, _ route: Route,
+                        verify: Bool, timePack: Bool = false) throws -> Observation {
+    func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+    let start = now(), budget = ModelLoadBudget()
+    defer { withExtendedLifetime(budget) {} }
+    try GLBPreflight.validate(url: url, budget: budget)
+    let scene = try DirectScene(url)
+    try uploadGeometry(scene.primitive, world: scene.world, gpu: gpu)
+    let geometry = now()
+    var maps = [MapSource]()
+    var mat = try scene.bindings(diagnostic: 0, studio: studio) { slot, bytes, offset, length, srgb in
+        guard Int(slot) == maps.count else { throw FrameError("Unexpected texture slot") }
+        maps.append(MapSource(bytes: bytes, offset: offset, length: length, srgb: srgb))
+    }
+    var sources = [ModelTextureSource]()
+    var times = [ModelTextureTiming](repeating: .init(), count: maps.count)
+    // Keep the original GLB bytes borrowed through the synchronous worker join.
+    func prepare(_ i: Int) -> Bool {
+        if i == maps.count { return model_image_batch(gpu, sources, UInt32(i), route.mode, &times) }
+        return maps[i].bytes.withUnsafeBytes { raw in
+            let p = raw.bindMemory(to: UInt8.self).baseAddress! + maps[i].offset
+            sources.append(.init(bytes: p, length: maps[i].length, srgb: maps[i].srgb,
+                                 discardAlpha: route.ignoreAlpha && i == 0))
+            return prepare(i + 1)
+        }
+    }
+    guard prepare(0) else { throw FrameError("Failed preparing \(url.lastPathComponent) via \(route.rawValue)") }
+    let loaded = now()
+    var packMS = 0.0
+    let drawn = timePack ? model_draw_measuring_etc_pack(gpu, &mat, studio.background, &packMS)
+                         : model_draw(gpu, &mat, studio.background)
+    guard drawn else { throw FrameError("Batch draw failed") }
+    let frame = FrameTime(start: start, geometry: geometry, loaded: loaded, complete: now())
+    if verify {
+        for (i, map) in maps.enumerated() {
+            let ok = map.bytes.withUnsafeBytes { raw in
+                verify_mips(gpu, UInt32(i), raw.bindMemory(to: UInt8.self).baseAddress! + map.offset,
+                            map.length, times[i].upload)
+            }
+            guard ok else { throw FrameError("Mip mismatch: \(url.lastPathComponent), \(route.rawValue), slot \(i)") }
+        }
+    }
+    return Observation(frame: frame, maps: times.map(SliceTime.init), gpuPackMS: timePack ? packMS : nil)
+}
+
+func compareSplit(manifest: URL, root: URL) throws {
+    let products = try JSONDecoder().decode([Product].self, from: Data(contentsOf: manifest))
+        .filter { $0.cohort == "sample" && $0.lod == 0 && $0.paired }
+    guard model_batch_available(ModelBatchSplitMetal) else { throw FrameError("Configure ETC1S_BASIS_SOURCE to enable the split transcoder") }
+    guard !products.isEmpty, let gpu = model_create(UInt32(Studio.width), UInt32(Studio.height))
+    else { throw FrameError("Missing products or GPU") }
+    defer { model_destroy(gpu) }
+    let encoder = JSONEncoder()
+    var studio = Studio()
+    studio.background = [1,0,1,1]
+    let direction = simd_normalize(studio.eye)
+    let routes = Route.allCases
+    for round in 0...routes.count {
+        let order = round == 0 ? [0] : products.indices.map { ($0 + 7 * round) % products.count }
+        for index in order {
+            let product = products[index], url = root.appendingPathComponent(product.path)
+            studio.eye = direction * product.camera_distance
+            var results = [String: Observation](), pixels = [Route: [UInt8]]()
+            for j in routes.indices {
+                let route = routes[(j + index + round) % routes.count]
+                guard model_clear_scene(gpu) else { throw FrameError("Scene reset failed") }
+                if route == .serial {
+                    results[route.rawValue] = Observation(frame: try directFrame(url, studio: studio, gpu: gpu), maps: [])
+                } else {
+                    results[route.rawValue] = try batchFrame(url, gpu, studio, route, verify: round == 1)
+                }
+                var frame = [UInt8](repeating: 0, count: Studio.width * Studio.height * 4)
+                guard model_readback(gpu, &frame) else { throw FrameError("Frame readback failed") }
+                pixels[route] = frame
+            }
+            let reference = pixels[.serial]!
+            var minIoU = 1.0, sameError = 0.0, opaqueError = 0.0, opaqueMax = 0
+            for route in routes where route != .serial {
+                let actual = pixels[route]!
+                minIoU = min(minIoU, try silhouetteIoU(reference, actual))
+                var sum = 0, foreground = 0, samples = 0
+                for i in stride(from: 0, to: reference.count, by: 4) {
+                    let fg = (0..<3).contains { abs(Int(reference[i+$0]) - Int(reference[$0])) > 4 }
+                    for c in 0..<3 {
+                        let delta = abs(Int(reference[i+c]) - Int(actual[i+c]))
+                        sum += delta
+                        if fg {
+                            samples += 1
+                            foreground += delta
+                            if route.ignoreAlpha { opaqueMax = max(opaqueMax, delta) }
+                        }
+                    }
+                }
+                if route.ignoreAlpha { opaqueError = max(opaqueError, Double(foreground) / Double(max(samples,1))) }
+                else { sameError = max(sameError, Double(sum) / Double(Studio.width * Studio.height * 3)) }
+            }
+            guard minIoU > 0.995, sameError < 0.02 else { throw FrameError("Frame mismatch for \(product.id): \(minIoU), \(sameError)") }
+            if round > 0 {
+                guard model_clear_scene(gpu) else { throw FrameError("Diagnostic reset failed") }
+                let diagnostic = try batchFrame(url, gpu, studio, .splitMetal, verify: false, timePack: true)
+                guard let gpuMS = diagnostic.gpuPackMS else { throw FrameError("Missing GPU pack interval") }
+                let row = ProductRun(id: product.id, round: round, routes: results, maxSameFormatMAE: sameError,
+                                     opaqueForegroundMAE: opaqueError, minSilhouetteIoU: minIoU, opaqueMaxChannelError: opaqueMax, diagnosticPackMS: gpuMS)
+                print(String(decoding: try encoder.encode(row), as: UTF8.self))
+                fflush(stdout)
+            }
+        }
+    }
+}

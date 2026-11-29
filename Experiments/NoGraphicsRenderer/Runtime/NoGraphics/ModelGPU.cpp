@@ -1,5 +1,7 @@
 #include "ModelGPU.h"
 #include "model_shader.h"
+#include "ETC1S/Split.h"
+#include <dispatch/dispatch.h>
 #include <NoGraphicsAPI/NoGraphicsAPI.hpp>
 #include <ktx.h>
 #include <algorithm>
@@ -8,11 +10,14 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <atomic>
 #include <vector>
 
 namespace gpu {
 GpuHeap map_file(Device *, const char *, size_t);
-void release_file(GpuHeap);
+GpuHeap import_mapping(Device *, void *, size_t);
+void release_mapping(GpuHeap);
 }
 
 namespace {
@@ -21,7 +26,9 @@ constexpr auto sampleUsage = gpu::TextureUsage::sampled | gpu::TextureUsage::tra
 struct Image {
     gpu::TextureHeap heap{};
     gpu::Texture *texture{};
-    gpu::GpuHeap staging{}, computeRoot{};
+    gpu::GpuHeap staging{}, computeRoot{}, indicesAndTables{};
+    gpu::PSO *converter{};
+    uint32_t blockCount{};
     struct Mip { size_t offset, size, pitch; };
     std::vector<Mip> mips;
 
@@ -37,6 +44,7 @@ struct Image {
         gpu::destroy_texture_heap(heap);
         gpu::destroy_gpu_heap(staging);
         gpu::destroy_gpu_heap(computeRoot);
+        gpu::release_mapping(indicesAndTables);
     }
 };
 
@@ -53,7 +61,7 @@ struct ModelGPU {
     gpu::TimelineSemaphore *timeline{};
     gpu::TextureDescriptorHeap *descriptors{};
     gpu::RenderView *colorView{}, *depthView{};
-    gpu::PSO *pipeline{}, *compute{};
+    gpu::PSO *pipeline{}, *compute{}, *packETC{};
     gpu::GpuHeap vertices{}, indices{}, root{};
     gpu::GpuHeap file{};
     Draw draw{};
@@ -71,6 +79,7 @@ struct ModelGPU {
         gpu::destroy_timeline_semaphore(timeline);
         gpu::destroy_pso(pipeline);
         gpu::destroy_pso(compute);
+        gpu::destroy_pso(packETC);
         gpu::destroy_texture_descriptor_heap(descriptors);
         gpu::destroy_render_view(colorView);
         gpu::destroy_render_view(depthView);
@@ -78,7 +87,7 @@ struct ModelGPU {
         depth.release();
         for (auto &image : images) image.release();
         for (auto heap : {vertices, indices, root}) gpu::destroy_gpu_heap(heap);
-        gpu::release_file(file);
+        gpu::release_mapping(file);
         gpu::destroy_device(device);
     }
     void complete(gpu::CommandBuffer *cmd) {
@@ -126,7 +135,7 @@ bool model_clear_scene(ModelGPU *g) {
     }
     gpu::destroy_gpu_heap(g->vertices);
     gpu::destroy_gpu_heap(g->indices);
-    gpu::release_file(g->file);
+    gpu::release_mapping(g->file);
     g->file = {};
     g->draw = {};
     g->indexRange = {};
@@ -193,26 +202,52 @@ bool model_image(ModelGPU *g, uint32_t slot, const uint8_t *bytes, size_t length
     return model_image_with_info(g, slot, bytes, length, srgb, astc, gpuUASTC, preferETC, nullptr);
 }
 
-bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, size_t length, bool srgb,
-                           bool astc, bool gpuUASTC, bool preferETC, ModelUploadInfo *info) {
-    if (slot >= g->images.size()) return false;
-    Image &image = g->images[slot];
-    if (image.texture) return false;
-    using Clock = std::chrono::steady_clock;
-    auto stamp = [info] { return info ? Clock::now() : Clock::time_point{}; };
-    auto start = stamp();
+namespace {
+using Clock = std::chrono::steady_clock;
+using Milliseconds = std::chrono::duration<double, std::milli>;
+struct PreparedImage {
     ktxTexture2 *raw{};
+    SplitETC1S split;
+    gpu::Format format{};
+    bool compute{}, metalPack{};
+    ModelUploadInfo info{};
+
+    ~PreparedImage() { if (raw) ktxTexture_Destroy(ktxTexture(raw)); }
+};
+
+// The bundled libktx lazily initializes process-global transcoder tables on the first call.
+bool transcodeBasis(ktxTexture2 *texture, ktx_transcode_fmt_e target) {
+    static std::mutex lock;
+    static std::atomic<bool> ready{false};
+    if (!ready.load(std::memory_order_acquire)) {
+        std::unique_lock guard(lock);
+        if (!ready.load(std::memory_order_relaxed)) {
+            bool ok = ktxOK(ktxTexture2_TranscodeBasis(texture, target, 0));
+            if (ok) ready.store(true, std::memory_order_release);
+            return ok;
+        }
+    }
+    return ktxOK(ktxTexture2_TranscodeBasis(texture, target, 0));
+}
+
+bool prepareImage(PreparedImage &p, const ModelTextureSource &src, bool astc, bool gpuUASTC,
+                  bool preferETC, ModelBatchMode mode, bool timed) {
+    const auto *bytes = src.bytes;
+    const auto length = src.length;
+    const bool srgb = src.srgb;
+    auto stamp = [timed] { return timed ? Clock::now() : Clock::time_point{}; };
+    auto start = stamp();
+    auto &raw = p.raw;
     if (!ktxOK(ktxTexture2_CreateFromMemory(bytes, length, KTX_TEXTURE_CREATE_NO_FLAGS, &raw))) return false;
-    auto destroy = [](ktxTexture2 *image) { ktxTexture_Destroy(ktxTexture(image)); };
-    std::unique_ptr<ktxTexture2, decltype(destroy)> owner(raw, destroy);
     if (raw->numDimensions != 2 || raw->isArray || raw->numFaces != 1 ||
         !raw->baseWidth || !raw->baseHeight || raw->baseWidth > 16384 || raw->baseHeight > 16384 ||
         !raw->numLevels || raw->numLevels > std::bit_width(std::max(raw->baseWidth, raw->baseHeight))) return false;
     bool transcode = ktxTexture2_NeedsTranscoding(raw);
     const auto encoding = ktxTexture2_GetColorModel_e(raw);
     const bool compute = gpuUASTC && transcode && encoding == KHR_DF_MODEL_UASTC;
-    // An RGB-only representation cannot preserve the alpha channel of an RGBA source.
-    const bool etc = preferETC && transcode && encoding == KHR_DF_MODEL_ETC1S && ktxTexture2_GetNumComponents(raw) == 3;
+    const bool basisLZ = transcode && encoding == KHR_DF_MODEL_ETC1S;
+    const auto components = basisLZ ? ktxTexture2_GetNumComponents(raw) : 0;
+    const bool etc = preferETC && basisLZ && (components == 3 || (src.discardAlpha && components == 4));
     if (!transcode) {
         // Native Vulkan RGBA8 and ASTC 4x4 payloads can be staged directly.
         bool nativeASTC = raw->vkFormat == 157 || raw->vkFormat == 158;
@@ -222,7 +257,7 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
     auto format = astc ? (srgb ? gpu::Format::astc_4x4_srgb : gpu::Format::astc_4x4_unorm)
                        : (srgb ? gpu::Format::rgba8_srgb : gpu::Format::rgba8_unorm);
     if (etc) format = srgb ? gpu::Format::etc2_rgb8_srgb : gpu::Format::etc2_rgb8_unorm;
-    if (!gpu::supports_texture_format(g->device, format, sampleUsage)) return false;
+
     // Bound the optional inflation before libktx allocates the destination.
     // Allow every mip and alignment padding even for very small images.
     size_t inflatedLimit = 0;
@@ -233,17 +268,52 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
     if (ktxTexture_GetDataSizeUncompressed(ktxTexture(raw)) > inflatedLimit) return false;
     const auto scheme = raw->supercompressionScheme;
     const auto inspected = stamp();
-    if (!ktxOK(ktxTexture_LoadImageData(ktxTexture(raw), nullptr, 0))) return false;
+    const bool split = etc && mode != ModelBatchLibKTX;
+    if (!split && !ktxOK(ktxTexture_LoadImageData(ktxTexture(raw), nullptr, 0))) return false;
     auto loaded = stamp();
     auto target = etc ? KTX_TTF_ETC1_RGB : (astc ? KTX_TTF_ASTC_4x4_RGBA : KTX_TTF_RGBA32);
-    if (transcode && !compute && !ktxOK(ktxTexture2_TranscodeBasis(raw, target, 0))) return false;
+    if (split) {
+#if MODEL_SPLIT_ETC1S
+        if (!recoverETC1S(bytes, length, raw->baseWidth, raw->baseHeight, raw->numLevels, p.split)) return false;
+#else
+        return false;
+#endif
+    } else if (transcode && !compute && !transcodeBasis(raw, target)) return false;
+    p.compute = compute;
+    p.format = format;
+    p.metalPack = split && mode == ModelBatchSplitMetal;
+    p.info.format = etc ? ModelETC2RGB : (astc ? ModelASTC4x4 : ModelRGBA8);
+    if (compute || p.metalPack) p.info.converter = ModelMetal;
+    else if (split) p.info.converter = ModelSplitCPU;
+    else p.info.converter = transcode ? ModelLibKTX : ModelNative;
+    p.info.width = raw->baseWidth;
+    p.info.height = raw->baseHeight;
+    p.info.levels = raw->numLevels;
+    p.info.sourceColorModel = uint32_t(encoding);
+    p.info.supercompression = uint32_t(scheme);
+    if (timed) {
+        p.info.inspectMS = Milliseconds(inspected-start).count();
+        p.info.imageDataMS = Milliseconds(loaded-inspected).count();
+        p.info.loadMS = Milliseconds(loaded-start).count();
+        p.info.transcodeMS = Milliseconds(stamp()-loaded).count();
+    }
+    return true;
+}
+
+bool stageImage(ModelGPU *g, uint32_t slot, PreparedImage &p, ModelUploadInfo *info) {
+    Image &image = g->images[slot];
+    if (image.texture || !gpu::supports_texture_format(g->device, p.format, sampleUsage)) return false;
+    const bool compute = p.compute, split = p.split.words != nullptr;
+    const auto format = p.format;
+    auto raw = p.raw;
+    auto stamp = [info] { return info ? Clock::now() : Clock::time_point{}; };
+    const auto transcoded = stamp();
     const auto layout = gpu::get_texture_format_info(format);
-    auto transcoded = stamp();
     size_t total = 0, payload = 0;
     for (uint32_t level = 0; level < raw->numLevels; ++level) {
-        const size_t pitch = compute ? ((std::max(1u, raw->baseWidth >> level) + 3) / 4) * 16
+        const size_t pitch = (compute || split) ? ((std::max(1u, raw->baseWidth >> level) + 3) / 4) * layout.bytes_per_block
                                      : ktxTexture_GetRowPitch(ktxTexture(raw), level);
-        const size_t size = ktxTexture_GetImageSize(ktxTexture(raw), level);
+        const size_t size = split ? pitch * ((std::max(1u, raw->baseHeight >> level) + 3) / 4) : ktxTexture_GetImageSize(ktxTexture(raw), level);
         const size_t w = std::max(1u, raw->baseWidth >> level), h = std::max(1u, raw->baseHeight >> level);
         const size_t block = layout.block_extent.x;
         if (pitch != ((w + block - 1) / block) * layout.bytes_per_block ||
@@ -266,7 +336,38 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
             previousEnd = mip.offset + mip.size;
         }
     }
+    struct ETCBatch { void *output, *indices, *endpoints, *selectors; uint32_t count; };
+    if (p.metalPack) {
+        if (p.split.endpointOffset != total / 8) return false;
+        image.indicesAndTables = gpu::import_mapping(g->device, p.split.words, p.split.length);
+        if (!image.indicesAndTables.owner) return false;
+        p.split.words = nullptr; // Metal now owns the pages populated by the CPU decoder.
+        auto range = image.indicesAndTables.range;
+        if (!g->packETC) g->packETC = gpu::create_compute_pso(g->device,
+            {{model_shader, model_shader_len}, "packETC1S", {64, 1, 1}});
+        const ETCBatch batch{image.staging.range.gpu, range.gpu, range.gpu + p.split.endpointOffset * 4,
+                             range.gpu + p.split.selectorOffset * 4, uint32_t(total / 8)};
+        image.computeRoot = gpu::create_gpu_heap(g->device, sizeof(batch));
+        if (!g->packETC || !image.computeRoot.range.cpu) return false;
+        std::memcpy(image.computeRoot.range.cpu, &batch, sizeof(batch));
+        image.converter = g->packETC;
+        image.blockCount = batch.count;
+    }
     for (uint32_t level = 0; level < raw->numLevels; ++level) {
+        if (split) {
+            const auto &mip = image.mips[level];
+            if (p.split.mipOffsets[level] != mip.offset / 8) return false;
+            if (!p.metalPack) {
+                const auto *indices = p.split.words + p.split.mipOffsets[level];
+                auto *dest = reinterpret_cast<uint32_t *>(image.staging.range.cpu + mip.offset);
+                for (size_t block = 0; block < mip.size / 8; ++block) {
+                    uint32_t pair = indices[block];
+                    *dest++ = p.split.words[p.split.endpointOffset + (pair & 65535)];
+                    *dest++ = p.split.words[p.split.selectorOffset + (pair >> 16)];
+                }
+            }
+            continue;
+        }
         size_t offset{};
         const auto &mip = image.mips[level];
         if (!ktxOK(ktxTexture_GetImageOffset(ktxTexture(raw), level, 0, 0, &offset)) ||
@@ -282,26 +383,76 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
         image.computeRoot = gpu::create_gpu_heap(g->device, sizeof(batch));
         if (!g->compute || !image.computeRoot.range.cpu) return false;
         std::memcpy(image.computeRoot.range.cpu, &batch, sizeof(batch));
+        image.converter = g->compute;
+        image.blockCount = batch.count;
     }
     gpu::write_texture_descriptor(g->descriptors, slot, image.texture, gpu::TextureDescriptorType::sampled);
     if (info) {
         const auto staged = stamp();
-        using Milliseconds = std::chrono::duration<double, std::milli>;
-        *info = {etc ? ModelETC2RGB : (astc ? ModelASTC4x4 : ModelRGBA8),
-                 compute ? ModelMetal : (transcode ? ModelLibKTX : ModelNative),
-                 raw->numLevels, payload, total, Milliseconds(loaded-start).count(),
-                 Milliseconds(transcoded-loaded).count(), Milliseconds(staged-transcoded).count(),
-                 Milliseconds(inspected-start).count(), Milliseconds(loaded-inspected).count(),
-                 Milliseconds(laidOut-transcoded).count(), Milliseconds(allocated-laidOut).count(),
-                 Milliseconds(copied-allocated).count(), Milliseconds(staged-copied).count(), 0,
-                 raw->baseWidth, raw->baseHeight, uint32_t(encoding), uint32_t(scheme)};
-        owner.reset();
+        *info = p.info;
+        info->payloadBytes = payload;
+        info->stagingBytes = total;
+        info->stageMS = Milliseconds(staged-transcoded).count();
+        info->layoutMS = Milliseconds(laidOut-transcoded).count();
+        info->allocateMS = Milliseconds(allocated-laidOut).count();
+        info->copyMS = Milliseconds(copied-allocated).count();
+        info->descriptorMS = Milliseconds(staged-copied).count();
+        ktxTexture_Destroy(ktxTexture(p.raw));
+        p.raw = nullptr;
         info->destroyMS = Milliseconds(stamp()-staged).count();
     }
     return true;
 }
+}
 
-static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 background, bool timestamp) {
+bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, size_t length, bool srgb,
+                           bool astc, bool gpuUASTC, bool preferETC, ModelUploadInfo *info) {
+    PreparedImage image;
+    return slot < g->images.size() && !g->images[slot].texture &&
+           prepareImage(image, {bytes,length,srgb,false}, astc, gpuUASTC, preferETC, ModelBatchLibKTX, info != nullptr) &&
+           stageImage(g, slot, image, info);
+}
+
+bool model_batch_available(ModelBatchMode mode) {
+    if (mode == ModelBatchLibKTX) return true;
+#if MODEL_SPLIT_ETC1S
+    return mode == ModelBatchSplitCPU || mode == ModelBatchSplitMetal;
+#else
+    return false;
+#endif
+}
+
+bool model_image_batch(ModelGPU *g, const ModelTextureSource *sources, uint32_t count,
+                       ModelBatchMode mode, ModelTextureTiming *timings) {
+    if (!g || !sources || !count || count > g->images.size() || !model_batch_available(mode)) return false;
+    for (uint32_t i = 0; i < count; ++i)
+        if (g->images[i].texture || !sources[i].bytes || sources[i].length < 80) return false;
+    struct Work {
+        const ModelTextureSource *sources;
+        ModelBatchMode mode;
+        bool timed;
+        std::array<PreparedImage, 3> prepared{};
+        std::array<bool, 3> ok{};
+    } work{sources,mode,timings != nullptr};
+    dispatch_apply_f(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &work,
+        [](void *context, size_t i) {
+            auto &w = *static_cast<Work *>(context);
+            w.ok[i] = prepareImage(w.prepared[i], w.sources[i], true, true, true, w.mode, w.timed);
+        });
+    for (uint32_t i = 0; i < count; ++i) if (!work.ok[i]) return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        auto &p = work.prepared[i];
+        if (!stageImage(g, i, p, timings ? &timings[i].upload : nullptr)) return false;
+        if (timings) {
+            timings[i].tablesMS = p.split.tablesMS;
+            timings[i].indicesMS = p.split.indicesMS;
+            timings[i].largestMipMS = p.split.largestMipMS;
+        }
+    }
+    return true;
+}
+
+static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 background, bool timestamp, double *packMS = nullptr) {
     g->hasTimestamps = false;
     if (!g->indexCount) return false;
     g->draw.material = *material;
@@ -309,15 +460,25 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
     auto *cmd = gpu::begin_commands(g->pool);
     if (!cmd) return false;
     if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[0]);
-    if (g->compute) {
-        gpu::bind_pso(cmd, g->compute);
+    std::array<uint64, 2> packTicks{};
+    bool dispatched = false;
+    for (auto *pipeline : {g->packETC, g->compute}) {
+        if (!pipeline) continue;
+        bool bound = false;
         for (const auto &image : g->images) {
-            if (!image.computeRoot.owner) continue;
-            const auto blocks = static_cast<uint32_t>(image.staging.range.size / 16);
-            gpu::dispatch(cmd, image.computeRoot.range.gpu, {(blocks + 63) / 64, 1, 1});
+            if (image.converter != pipeline) continue;
+            if (!bound) {
+                if (packMS && pipeline == g->packETC) gpu::write_timestamp(cmd, &packTicks[0]);
+                gpu::bind_pso(cmd, pipeline);
+                bound = true;
+            }
+            gpu::dispatch(cmd, image.computeRoot.range.gpu, {(image.blockCount + 63) / 64, 1, 1});
+            dispatched = true;
         }
-        gpu::barrier(cmd, gpu::Stage::compute, gpu::Access::shader_write, gpu::Stage::transfer, gpu::Access::transfer_read);
+        if (bound && packMS && pipeline == g->packETC) gpu::write_timestamp(cmd, &packTicks[1]);
     }
+    if (dispatched)
+        gpu::barrier(cmd, gpu::Stage::compute, gpu::Access::shader_write, gpu::Stage::transfer, gpu::Access::transfer_read);
     if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[1]);
     for (const auto &image : g->images) {
         if (!image.texture) continue;
@@ -341,6 +502,11 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
     gpu::end_render_pass(cmd);
     if (timestamp) gpu::write_timestamp(cmd, &g->timestamps[3]);
     g->complete(cmd);
+    if (packMS) {
+        gpu::read_timestamps(g->pool);
+        if (!packTicks[0] || packTicks[1] < packTicks[0]) return false;
+        *packMS = (packTicks[1] - packTicks[0]) * (gpu::get_device_caps(g->device).timestamp_period_ns / 1e6);
+    }
     g->hasTimestamps = timestamp;
     return true;
 }
@@ -351,6 +517,10 @@ bool model_draw(ModelGPU *g, const ModelMaterial *material, simd_float4 backgrou
 
 bool model_draw_with_timestamps(ModelGPU *g, const ModelMaterial *material, simd_float4 background) {
     return drawModel(g, material, background, true);
+}
+
+bool model_draw_measuring_etc_pack(ModelGPU *g, const ModelMaterial *material, simd_float4 background, double *ms) {
+    return ms && drawModel(g, material, background, false, ms);
 }
 
 bool model_draw_times(ModelGPU *g, ModelDrawTimes *times) {

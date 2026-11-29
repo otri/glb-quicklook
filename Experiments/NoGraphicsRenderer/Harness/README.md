@@ -141,3 +141,21 @@ dataset="$HOME/Downloads/_Furniture_abo_glb"
 ```
 
 [M2 Max stage and worker measurements](../../../Benchmarks/2026-11-29-m2-max-texture-preparation.md)
+
+## Split ETC1S packing
+
+This opt-in experiment builds the low-level Basis decoder from the KTX-Software v4.2.1 source. The bundled libktx serves as the reference. The runtime decodes indices into anonymous shared pages and imports them into Metal. Compute packs ETC blocks into aligned mip storage before the normal texture blits and draw. The competing libktx route also prepares the three embedded maps concurrently.
+
+```sh
+git clone --depth 1 --branch v4.2.1 --filter=blob:none --sparse \
+  https://github.com/KhronosGroup/KTX-Software.git build/ktx-split-src
+git -C build/ktx-split-src sparse-checkout set lib/basisu/transcoder
+cmake -S Experiments/NoGraphicsRenderer -B build/mapped-release -DCMAKE_BUILD_TYPE=Release \
+  '-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG' -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DETC1S_BASIS_SOURCE="$PWD/build/ktx-split-src/lib/basisu/transcoder"
+cmake --build build/mapped-release --target glb-model-frame --parallel
+build/mapped-release/bin/glb-model-frame compare-split \
+  build/furniture-corpus/manifest.json "$HOME/Downloads/_Furniture_abo_glb" > build/split-frames.jsonl
+```
+
+[Results on the original compressed furniture GLBs](../../../Benchmarks/2026-11-29-m2-max-etc1s-split.md)
