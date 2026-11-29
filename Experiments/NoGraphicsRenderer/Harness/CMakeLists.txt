@@ -16,7 +16,7 @@ if(TARGET model_gpu AND EXISTS "${VENDOR}/GLTFKit2.framework")
     add_library(frame_diagnostics STATIC Frames/FrameDiagnostics.cpp)
     target_link_libraries(frame_diagnostics PRIVATE model_gpu)
     target_include_directories(frame_diagnostics PRIVATE "${KTX}/Headers")
-    set(SWIFT_SOURCES Frames/ModelCLI.swift Frames/RealityFrame.swift
+    set(SWIFT_SOURCES Frames/ModelCLI.swift Frames/RealityFrame.swift Frames/DirectComparison.swift
         "${REPO}/Shared/GLBPreflight.swift" "${REPO}/Shared/ModelLoadBudget.swift"
         "${REPO}/Shared/ModelLoader.swift" "${REPO}/Shared/EntitySanitizer.swift" "${REPO}/Shared/EntityFraming.swift"
         "${REPO}/ThirdParty/GLTFKit2/GLTFRealityKit.swift" "${REPO}/ThirdParty/GLTFKit2/GLTFAnimationHelpers.swift")

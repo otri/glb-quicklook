@@ -99,3 +99,15 @@ Preparation writes each product atomically and checks its source SHA-256 and cam
 Each reader reuses the device, render targets, pipelines, and a bounded pool of compressed destination textures. It loads and uploads every mip for each model. The reported per-model time starts when the reader requests the file and ends after GPU completion, including any queue wait. The overall sweep also includes process initialization, one priming draw, and readback, foreground checks and pixel checksums for every product. Add `--save-frames` to write JPEGs to `frames/` after the timed draw. The per-product log is `frames-<reader>.jsonl` and the elapsed time for the sweep is in `run-<reader>.json`. The experiment runs offscreen on macOS and is separate from the shipping Quick Look extension.
 
 [Full-corpus M2 Max results](../../../Benchmarks/2026-11-29-m2-max-full-furniture.md)
+
+## Direct GLB load and draw on warm renderers
+
+`compare-direct` opens the original GLB for each renderer and measures through the first completed GPU draw. It retains the devices, render targets, and pipelines between models. Each request runs preflight, decodes geometry and materials, and creates fresh model resources. The NoGraphicsAPI path consumes embedded KTX2 bytes directly, selects ETC2/ASTC, and runs the UASTC normal-map transcode on the GPU. RealityKit uses the same `loadViewerEntity` as Quick Look.
+
+Use the screening manifest produced by the furniture corpus comparison above. Each compatible full-detail sample is measured six times per renderer after a separate warm-up pair. Each product gets both backend orders. The harness checks the silhouettes after timing.
+
+```sh
+build/nographics-renderer/bin/glb-model-frame compare-direct \
+  build/furniture-corpus/manifest.json "$HOME/Downloads/_Furniture_abo_glb" \
+  > build/direct-glb-timings.jsonl
+```

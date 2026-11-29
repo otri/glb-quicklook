@@ -34,6 +34,8 @@ typedef struct {
 extern "C" {
 #endif
 ModelGPU *model_create(uint32_t width, uint32_t height);
+// Drop the completed scene while retaining pipelines, queue and render targets.
+bool model_clear_scene(ModelGPU *gpu);
 void model_destroy(ModelGPU *gpu);
 bool model_geometry(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
                     const uint32_t *indices, uint32_t indexCount);

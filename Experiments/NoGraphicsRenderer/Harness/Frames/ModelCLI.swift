@@ -73,7 +73,7 @@ private func modelNode(_ asset: GLTFAsset) throws -> (GLTFPrimitive, simd_float4
     return result
 }
 
-private func uploadGeometry(_ primitive: GLTFPrimitive, world: simd_float4x4, gpu: OpaquePointer) throws {
+func uploadGeometry(_ primitive: GLTFPrimitive, world: simd_float4x4, gpu: OpaquePointer, report: Bool = false) throws {
     guard let pa = primitive.attribute(forName: "POSITION")?.accessor, let positions = packedFloat3Array(for: pa),
           let na = primitive.attribute(forName: "NORMAL")?.accessor, let normals = packedFloat3Array(for: na),
           let ua = primitive.attribute(forName: "TEXCOORD_0")?.accessor, let uv = packedFloat2Array(for: ua),
@@ -99,7 +99,9 @@ private func uploadGeometry(_ primitive: GLTFPrimitive, world: simd_float4x4, gp
     for i in vertices.indices {
         vertices[i].position = .init(vertices[i].position.xyz * frame.scale + frame.translation, 1)
     }
-    print("vertices=\(vertexCount) triangles=\(indexCount / 3) world_min=\(lo) world_max=\(hi)")
+    if report {
+        print("vertices=\(vertexCount) triangles=\(indexCount / 3) world_min=\(lo) world_max=\(hi)")
+    }
     guard model_geometry(gpu, vertices, vertexCount, indices, indexCount) else { throw FrameError("Geometry allocation failed") }
 }
 
@@ -112,6 +114,52 @@ private struct ImageKey: Hashable {
     let srgb: Bool
 }
 
+struct DirectScene {
+    let primitive: GLTFPrimitive
+    let world: simd_float4x4
+    let pbr: GLTFPBRMetallicRoughnessParams
+    let maps: [GLTFTextureParams]
+
+    init(_ url: URL) throws {
+        let asset = try GLTFAsset(url: url)
+        let (primitive, world) = try modelNode(asset)
+        guard let material = primitive.material, let pbr = material.metallicRoughness,
+              let base = pbr.baseColorTexture, let mr = pbr.metallicRoughnessTexture, let normal = material.normalTexture,
+              material.alphaMode == .opaque else { throw FrameError("Expected an opaque material with all three KTX2 maps") }
+        self.primitive = primitive
+        self.world = world
+        self.pbr = pbr
+        self.maps = [base, mr, normal]
+    }
+
+    func bindings(diagnostic: UInt32, studio: Studio,
+                  upload: (UInt32, Data, Int, Int, Bool) throws -> Void) throws -> ModelMaterial {
+        var slots = SIMD4<UInt32>(0, 0, 0, diagnostic)
+        var cache = [ImageKey: UInt32]()
+        for (role, info) in maps.enumerated() {
+            try Task.checkCancellation()
+            guard info.texCoord == 0, info.transform == nil, let image = info.texture.basisUSource,
+                  let view = image.bufferView, let bytes = view.buffer.data,
+                  view.offset >= 0, view.offset <= bytes.count, view.length > 0, view.length <= bytes.count - view.offset
+            else { throw FrameError("Expected an embedded BasisU image on TEXCOORD_0") }
+            if let sampler = info.texture.sampler {
+                guard sampler.wrapS == .repeat, sampler.wrapT == .repeat,
+                      [0, 9729].contains(sampler.magFilter.rawValue), [0, 9987].contains(sampler.minMipFilter.rawValue)
+                else { throw FrameError("This experiment supports repeat and linear mip sampling") }
+            }
+            let key = ImageKey(id: ObjectIdentifier(image), srgb: role == 0)
+            if let existing = cache[key] { slots[role] = existing; continue }
+            let slot = UInt32(cache.count)
+            try upload(slot, bytes, view.offset, view.length, key.srgb)
+            slots[role] = slot
+            cache[key] = slot
+        }
+        return ModelMaterial(clipFromWorld: studio.clipFromWorld, eye: .init(studio.eye, 1),
+                             keyLight: Studio.key, fillLight: Studio.fill, baseColor: pbr.baseColorFactor,
+                             factors: .init(pbr.roughnessFactor, pbr.metallicFactor, maps[2].scale, 0), slots: slots)
+    }
+}
+
 private func renderModel(_ url: URL, mode: String, diagnostic: UInt32, studio: Studio) throws -> [UInt8] {
     let budget = ModelLoadBudget()
     defer { withExtendedLifetime(budget) {} }
@@ -119,52 +167,28 @@ private func renderModel(_ url: URL, mode: String, diagnostic: UInt32, studio: S
     try GLBPreflight.validate(url: url, budget: budget)
     clock.mark("preflight")
     try Task.checkCancellation()
-    let asset = try GLTFAsset(url: url)
-    let (primitive, world) = try modelNode(asset)
-    guard let material = primitive.material, let pbr = material.metallicRoughness,
-          let base = pbr.baseColorTexture, let mr = pbr.metallicRoughnessTexture, let normal = material.normalTexture,
-          material.alphaMode == .opaque else { throw FrameError("Expected an opaque material with all three KTX2 maps") }
+    let scene = try DirectScene(url)
     clock.mark("parse")
     guard let gpu = model_create(UInt32(Studio.width), UInt32(Studio.height)) else { throw FrameError("Metal pipeline setup failed") }
     defer { model_destroy(gpu) }
     clock.mark("pipeline")
-    try uploadGeometry(primitive, world: world, gpu: gpu)
+    try uploadGeometry(scene.primitive, world: scene.world, gpu: gpu, report: true)
     clock.mark("geometry")
-    var slots = SIMD4<UInt32>(0, 0, 0, diagnostic)
-    var cache = [ImageKey: UInt32]()
     var mipChecks: [() -> Bool] = []
-    for (role, info) in [base, mr, normal].enumerated() {
-        try Task.checkCancellation()
-        guard info.texCoord == 0, info.transform == nil, let image = info.texture.basisUSource,
-              let view = image.bufferView, let bytes = view.buffer.data,
-              view.offset >= 0, view.offset <= bytes.count, view.length > 0, view.length <= bytes.count - view.offset
-        else { throw FrameError("Expected an embedded BasisU image on TEXCOORD_0") }
-        if let sampler = info.texture.sampler {
-            guard sampler.wrapS == .repeat, sampler.wrapT == .repeat,
-                  [0, 9729].contains(sampler.magFilter.rawValue), [0, 9987].contains(sampler.minMipFilter.rawValue)
-            else { throw FrameError("This experiment supports repeat and linear mip sampling") }
-        }
-        let key = ImageKey(id: ObjectIdentifier(image), srgb: role == 0)
-        if let existing = cache[key] { slots[role] = existing; continue }
-        let slot = UInt32(cache.count)
+    var bindings = try scene.bindings(diagnostic: diagnostic, studio: studio) { slot, bytes, offset, length, srgb in
         var upload = ModelUploadInfo()
         let ok = bytes.withUnsafeBytes { raw in
-            model_image_with_info(gpu, slot, raw.bindMemory(to: UInt8.self).baseAddress! + view.offset, view.length, key.srgb, mode != "rgba8", mode.hasSuffix("hybrid"), mode.hasPrefix("etc-"), &upload)
+            model_image_with_info(gpu, slot, raw.bindMemory(to: UInt8.self).baseAddress! + offset, length, srgb, mode != "rgba8", mode.hasSuffix("hybrid"), mode.hasPrefix("etc-"), &upload)
         }
         guard ok else { throw FrameError("Texture transcode or staging failed for slot \(slot)") }
-        report_upload(slot, key.srgb, &upload)
+        report_upload(slot, srgb, &upload)
         mipChecks.append { [upload] in
             bytes.withUnsafeBytes { raw in
-                verify_mips(gpu, slot, raw.bindMemory(to: UInt8.self).baseAddress! + view.offset, view.length, upload)
+                verify_mips(gpu, slot, raw.bindMemory(to: UInt8.self).baseAddress! + offset, length, upload)
             }
         }
-        slots[role] = slot
-        cache[key] = slot
     }
     clock.mark("textures")
-    var bindings = ModelMaterial(clipFromWorld: studio.clipFromWorld, eye: .init(studio.eye, 1),
-                                 keyLight: Studio.key, fillLight: Studio.fill, baseColor: pbr.baseColorFactor,
-                                 factors: .init(pbr.roughnessFactor, pbr.metallicFactor, normal.scale, 0), slots: slots)
     try Task.checkCancellation()
     guard model_draw_with_timestamps(gpu, &bindings, studio.background) else { throw FrameError("Draw failed") }
     clock.finish()
@@ -184,6 +208,11 @@ struct ModelCLI {
     @MainActor static func main() async {
         do {
             let args = CommandLine.arguments
+            if args.dropFirst().first == "compare-direct" {
+                guard args.count == 4 else { throw FrameError("Usage: glb-model-frame compare-direct manifest.json dataset-directory") }
+                try await compareDirect(manifest: URL(fileURLWithPath: args[2]), root: URL(fileURLWithPath: args[3]))
+                return
+            }
             let modes = ["lit", "base", "packed", "normal"]
             let usage = FrameError("Usage: glb-model-frame astc|hybrid|etc-astc|etc-hybrid|rgba8|realitykit model.glb frame.png [lit|base|packed|normal] [--distance metres] [--mask-background]")
             guard args.count >= 4, ["astc", "hybrid", "etc-astc", "etc-hybrid", "rgba8", "realitykit"].contains(args[1]) else { throw usage }

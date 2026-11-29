@@ -107,6 +107,23 @@ ModelGPU *model_create(uint32_t width, uint32_t height) {
     return g.release();
 }
 
+bool model_clear_scene(ModelGPU *g) {
+    gpu::reset_command_pool(g->pool);
+    gpu::destroy_texture_descriptor_heap(g->descriptors);
+    for (auto &image : g->images) {
+        image.release();
+        image = {};
+    }
+    gpu::destroy_gpu_heap(g->vertices);
+    gpu::destroy_gpu_heap(g->indices);
+    g->vertices = {};
+    g->indices = {};
+    g->indexCount = 0;
+    g->hasTimestamps = false;
+    g->descriptors = gpu::create_texture_descriptor_heap(g->device, g->images.size());
+    return g->descriptors != nullptr;
+}
+
 void model_destroy(ModelGPU *g) { delete g; }
 
 bool model_geometry(ModelGPU *g, const ModelVertex *vertices, uint32_t count,
