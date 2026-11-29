@@ -178,3 +178,19 @@ python3 "$probe" counts "$source_dir" build/indices-study/counts "$manifest" "$d
 The standalone probe reads both ETC1S RGB slices directly from each GLB. The verification pass compares the two complete index planes and palettes across every mip. The counting pass patches a private copy of KTX-Software v4.2.1 and emits a `map` record followed by one `slice` per mip. The slice fields are level, blocks, left/upper/upper-left/delta endpoint counts, selector run starts, run continuations, explicit history references, selector literals, Huffman symbols, long codes, refill events and actual refill bytes. For instruction sampling, use `sample` in place of `verify` with `--rounds 40` and attach Instruments to the printed PID. That mode runs only the original decoder with debug symbols and optimization.
 
 [ARM64 measurements and instruction samples](../../../Benchmarks/2026-11-29-m2-max-etc1s-indices.md)
+
+### Selector Huffman table widths
+
+The harness compares the specialized ETC1S decoder at 10, 12, 14 and 16 lookup bits against the bundled libktx transcoder. Only the selector-symbol table changes. The script builds private source copies for the three wider variants. Each width runs four times in balanced order, with two paired rounds per invocation and a fresh warm-up that checks every uploaded mip and the rendered frame.
+
+```sh
+mkdir -p build/selector-study
+python3 Experiments/NoGraphicsRenderer/Harness/ETC1S/selector_tables.py \
+  build/ktx-split-src/lib/basisu/transcoder build/selector-study \
+  build/furniture-corpus/manifest.json "$HOME/Downloads/_Furniture_abo_glb" \
+  > build/selector-study/pairs.jsonl
+```
+
+Use `--nographics-source /path/to/NoGraphicsAPI` to reuse a local source tree. To measure lookup coverage separately, run the standalone index probe in `lengths` mode on the original Basis source. After each `map` record, stderr contains one `lengths` record per mip with the mip level and counts for code lengths 0 through 31.
+
+[Selector table measurements and library decision](../../../Benchmarks/2026-11-29-m2-max-selector-tables.md)

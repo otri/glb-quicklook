@@ -1,0 +1,12 @@
+--- a/basisu_transcoder.cpp
++++ b/basisu_transcoder.cpp
+@@ -7848,0 +7849 @@
++		uint32_t selector_lengths[32]{};
+@@ -8013,0 +8015 @@
++						++selector_lengths[m_selector_model.get_code_sizes()[selector_sym]];
+@@ -8588 +8590,4 @@
+-		//assert(endpoint_pred_repeat_count == 0);
++		fprintf(stderr, "lengths,%u", level_index);
++		for (unsigned i = 0; i < 32; ++i)
++			fprintf(stderr, ",%u", selector_lengths[i]);
++		fputc('\n', stderr);

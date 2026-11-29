@@ -167,6 +167,14 @@ private struct IndexPair: Encodable {
 }
 
 func compareIndices(manifest: URL, root: URL) throws {
+    try compareIndexRoutes(manifest: manifest, root: root, reference: .opaqueMetal, rounds: 8)
+}
+
+func compareSelectorTable(manifest: URL, root: URL) throws {
+    try compareIndexRoutes(manifest: manifest, root: root, reference: .opaqueWorkers, rounds: 2)
+}
+
+private func compareIndexRoutes(manifest: URL, root: URL, reference: Route, rounds: Int) throws {
     let products = try JSONDecoder().decode([Product].self, from: Data(contentsOf: manifest))
         .filter { $0.cohort == "sample" && $0.lod == 0 && $0.paired }
     guard !products.isEmpty, model_batch_available(ModelBatchStillIndicesMetal),
@@ -177,13 +185,13 @@ func compareIndices(manifest: URL, root: URL) throws {
     let direction = simd_normalize(studio.eye)
     let encoder = JSONEncoder()
     var frameErrors = [Int](repeating: 0, count: products.count)
-    for round in 0...8 {
+    for round in 0...rounds {
         for i in products.indices {
             let index = (i + 7 * round) % products.count
             let product = products[index], url = root.appendingPathComponent(product.path)
             studio.eye = direction * product.camera_distance
-            let first: Route = (index + round).isMultiple(of: 2) ? .opaqueMetal : .stillIndicesMetal
-            let second: Route = first == .opaqueMetal ? .stillIndicesMetal : .opaqueMetal
+            let first: Route = (index + round).isMultiple(of: 2) ? reference : .stillIndicesMetal
+            let second: Route = first == reference ? .stillIndicesMetal : reference
             func run(_ route: Route) throws -> Observation {
                 guard model_clear_scene(gpu) else { throw FrameError("Scene reset failed") }
                 return try batchFrame(url, gpu, studio, route, verify: round == 0)
@@ -205,7 +213,7 @@ func compareIndices(manifest: URL, root: URL) throws {
             }
             let b = try run(second)
             let row = IndexPair(id: product.id, round: round, first: first.rawValue, maxFrameChannelError: frameErrors[index],
-                                reference: first == .opaqueMetal ? a : b,
+                                reference: first == reference ? a : b,
                                 specialized: first == .stillIndicesMetal ? a : b)
             print(String(decoding: try encoder.encode(row), as: UTF8.self))
         }

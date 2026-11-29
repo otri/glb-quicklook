@@ -10,6 +10,8 @@ The experiment has two independently consumable renderers. Both run offscreen on
 | Test and benchmark harness | Supplies fixtures, runs backend comparisons, validates frames and mips, and exports measurements | [Harness and run instructions](Harness/README.md) |
 | Recorded results | Reports and per-model measurements from previous runs | [Benchmarks](../../Benchmarks/) |
 
+Use the bundled libktx transcoder for ETC1S material maps. The wider selector tables are a harness experiment. [Library comparison](../../Benchmarks/2026-11-29-m2-max-selector-tables.md)
+
 ## Build the runtime libraries
 
 From the repository root, on an Apple silicon Mac with Xcode 26 or later and the Metal compiler installed:
