@@ -159,3 +159,22 @@ build/mapped-release/bin/glb-model-frame compare-split \
 ```
 
 [Results on the original compressed furniture GLBs](../../../Benchmarks/2026-11-29-m2-max-etc1s-split.md)
+
+### ARM64 index recovery
+
+With the same Release build, `compare-indices` pairs the generic and specialized still-image loops. Both use the opaque-material RGB policy and Metal packing. The warm-up verifies all mips against libktx and compares the two rendered frames. The following eight rounds alternate route order per model and reopen the original GLB for every request.
+
+```sh
+dataset="$HOME/Downloads/_Furniture_abo_glb"
+manifest=build/furniture-corpus/manifest.json
+source_dir=build/ktx-split-src/lib/basisu/transcoder
+probe=Experiments/NoGraphicsRenderer/Harness/ETC1S/profile.py
+mkdir -p build/indices-study
+build/mapped-release/bin/glb-model-frame compare-indices "$manifest" "$dataset" > build/indices-study/frames.jsonl
+python3 "$probe" verify "$source_dir" build/indices-study/verify "$manifest" "$dataset"
+python3 "$probe" counts "$source_dir" build/indices-study/counts "$manifest" "$dataset" 2>build/indices-study/counts.csv
+```
+
+The standalone probe reads both ETC1S RGB slices directly from each GLB. The verification pass compares the two complete index planes and palettes across every mip. The counting pass patches a private copy of KTX-Software v4.2.1 and emits a `map` record followed by one `slice` per mip. The slice fields are level, blocks, left/upper/upper-left/delta endpoint counts, selector run starts, run continuations, explicit history references, selector literals, Huffman symbols, long codes, refill events and actual refill bytes. For instruction sampling, use `sample` in place of `verify` with `--rounds 40` and attach Instruments to the printed PID. That mode runs only the original decoder with debug symbols and optimization.
+
+[ARM64 measurements and instruction samples](../../../Benchmarks/2026-11-29-m2-max-etc1s-indices.md)

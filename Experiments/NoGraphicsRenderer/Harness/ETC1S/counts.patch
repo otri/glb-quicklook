@@ -1,0 +1,31 @@
+--- a/basisu_transcoder_internal.h
++++ b/basisu_transcoder_internal.h
+@@ -280,0 +281 @@
++		uint32_t symbols = 0, long_codes = 0, refills = 0, refill_bytes = 0;
+@@ -450,0 +452,2 @@
++			symbols++;
++			refills += m_bit_buf_size < 16;
+@@ -452,0 +456 @@
++				refill_bytes += m_pBuf < m_pBuf_end;
+@@ -471,0 +476 @@
++				long_codes++;
+--- a/basisu_transcoder.cpp
++++ b/basisu_transcoder.cpp
+@@ -7848,0 +7849 @@
++		uint32_t preds[4]{}, repeat_blocks = 0, runs = 0, history_refs = 0, literals = 0;
+@@ -7935,0 +7937 @@
++				preds[pred]++;
+@@ -8006,0 +8009 @@
++						repeat_blocks++;
+@@ -8016,0 +8020 @@
++							runs++;
+@@ -8042,0 +8047 @@
++						history_refs++;
+@@ -8060,0 +8066 @@
++						literals++;
+@@ -8588 +8594,4 @@
+-		//assert(endpoint_pred_repeat_count == 0);
++		fprintf(stderr, "slice,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
++			level_index, total_blocks, preds[0], preds[1], preds[2], preds[3], runs, repeat_blocks,
++			history_refs - runs - repeat_blocks, literals, sym_codec.symbols, sym_codec.long_codes,
++			sym_codec.refills, sym_codec.refill_bytes);

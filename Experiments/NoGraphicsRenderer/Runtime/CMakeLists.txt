@@ -28,7 +28,7 @@ if(EXISTS "${KTX}/libktx.a")
     add_library(model_gpu STATIC NoGraphics/ModelGPU.cpp model_shader.h)
     set(ETC1S_BASIS_SOURCE "" CACHE PATH "Optional KTX-Software v4.2.1 lib/basisu/transcoder directory for the split experiment")
     if(ETC1S_BASIS_SOURCE)
-        add_library(split_decoder OBJECT NoGraphics/ETC1S/Split.cpp "${ETC1S_BASIS_SOURCE}/basisu_transcoder.cpp")
+        add_library(split_decoder OBJECT NoGraphics/ETC1S/Split.cpp NoGraphics/ETC1S/IndexDecoder.cpp)
         target_compile_features(split_decoder PRIVATE cxx_std_20)
         target_include_directories(split_decoder SYSTEM PRIVATE "${ETC1S_BASIS_SOURCE}")
         # Isolate upstream C++ types and codec globals from the vendored libktx archive.

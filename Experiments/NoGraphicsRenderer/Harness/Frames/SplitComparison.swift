@@ -1,16 +1,17 @@
 import Foundation
 import simd
 
-private enum Route: String, CaseIterable {
-    case serial, workers, splitCPU, splitMetal, opaqueWorkers, opaqueMetal
+private enum Route: String {
+    case serial, workers, splitCPU, splitMetal, opaqueWorkers, opaqueMetal, stillIndicesMetal
     var mode: ModelBatchMode {
         switch self {
+        case .stillIndicesMetal: ModelBatchStillIndicesMetal
         case .splitCPU: ModelBatchSplitCPU
         case .splitMetal, .opaqueMetal: ModelBatchSplitMetal
         default: ModelBatchLibKTX
         }
     }
-    var ignoreAlpha: Bool { self == .opaqueWorkers || self == .opaqueMetal }
+    var ignoreAlpha: Bool { self == .opaqueWorkers || self == .opaqueMetal || self == .stillIndicesMetal }
 }
 
 private struct MapSource {
@@ -103,7 +104,7 @@ func compareSplit(manifest: URL, root: URL) throws {
     var studio = Studio()
     studio.background = [1,0,1,1]
     let direction = simd_normalize(studio.eye)
-    let routes = Route.allCases
+    let routes: [Route] = [.serial, .workers, .splitCPU, .splitMetal, .opaqueWorkers, .opaqueMetal]
     for round in 0...routes.count {
         let order = round == 0 ? [0] : products.indices.map { ($0 + 7 * round) % products.count }
         for index in order {
@@ -154,5 +155,60 @@ func compareSplit(manifest: URL, root: URL) throws {
                 fflush(stdout)
             }
         }
+    }
+}
+
+private struct IndexPair: Encodable {
+    let id: String
+    let round: Int
+    let first: String
+    let maxFrameChannelError: Int
+    let reference, specialized: Observation
+}
+
+func compareIndices(manifest: URL, root: URL) throws {
+    let products = try JSONDecoder().decode([Product].self, from: Data(contentsOf: manifest))
+        .filter { $0.cohort == "sample" && $0.lod == 0 && $0.paired }
+    guard !products.isEmpty, model_batch_available(ModelBatchStillIndicesMetal),
+          let gpu = model_create(UInt32(Studio.width), UInt32(Studio.height))
+    else { throw FrameError("Missing products, split decoder or GPU") }
+    defer { model_destroy(gpu) }
+    var studio = Studio()
+    let direction = simd_normalize(studio.eye)
+    let encoder = JSONEncoder()
+    var frameErrors = [Int](repeating: 0, count: products.count)
+    for round in 0...8 {
+        for i in products.indices {
+            let index = (i + 7 * round) % products.count
+            let product = products[index], url = root.appendingPathComponent(product.path)
+            studio.eye = direction * product.camera_distance
+            let first: Route = (index + round).isMultiple(of: 2) ? .opaqueMetal : .stillIndicesMetal
+            let second: Route = first == .opaqueMetal ? .stillIndicesMetal : .opaqueMetal
+            func run(_ route: Route) throws -> Observation {
+                guard model_clear_scene(gpu) else { throw FrameError("Scene reset failed") }
+                return try batchFrame(url, gpu, studio, route, verify: round == 0)
+            }
+            let a = try run(first)
+            if round == 0 {
+                func readFrame() throws -> [UInt8] {
+                    var pixels = [UInt8](repeating: 0, count: Studio.width * Studio.height * 4)
+                    guard model_readback(gpu, &pixels) else { throw FrameError("Frame readback failed") }
+                    return pixels
+                }
+                let reference = try readFrame()
+                _ = try run(second)
+                let actual = try readFrame()
+                let maxError = zip(reference, actual).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+                guard maxError <= 1 else { throw FrameError("Frame mismatch for \(product.id), max channel error \(maxError)") }
+                frameErrors[index] = maxError
+                continue
+            }
+            let b = try run(second)
+            let row = IndexPair(id: product.id, round: round, first: first.rawValue, maxFrameChannelError: frameErrors[index],
+                                reference: first == .opaqueMetal ? a : b,
+                                specialized: first == .stillIndicesMetal ? a : b)
+            print(String(decoding: try encoder.encode(row), as: UTF8.self))
+        }
+        fflush(stdout)
     }
 }

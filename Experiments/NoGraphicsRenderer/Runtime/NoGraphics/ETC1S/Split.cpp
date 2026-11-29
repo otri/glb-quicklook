@@ -1,4 +1,5 @@
 #include "Split.h"
+#include "IndexDecoder.h"
 #include "basisu_transcoder.h"
 #include <algorithm>
 #include <chrono>
@@ -25,7 +26,7 @@ Bytes section(Bytes parent, uint64_t offset, uint64_t length) {
 }
 
 bool recoverETC1S(const uint8_t *bytes, size_t length, uint32_t width, uint32_t height,
-                  uint32_t levels, SplitETC1S &out) {
+                  uint32_t levels, SplitETC1S &out, bool specialize) {
     Bytes file(bytes, length);
     // KTX2 header, level index, BasisLZ global header, then one image descriptor per mip.
     if (!levels || levels > 15 || length < 80 + levels * 24) return false;
@@ -80,8 +81,12 @@ bool recoverETC1S(const uint8_t *bytes, size_t length, uint32_t width, uint32_t 
         uint32_t w = std::max(1u, width >> level), h = std::max(1u, height >> level);
         uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
         auto sliceStart = Clock::now();
-        if (!decoder.transcode_slice(out.words + out.mipOffsets[level], bx, by, rgb.data(), uint32_t(rgb.size()),
-                basist::block_format::cIndices, 4, false, false, false, level, w, h)) return false;
+        auto *dst = out.words + out.mipOffsets[level];
+        bool ok = specialize
+            ? basist::decodeStillIndices(decoder, dst, bx, by, rgb.data(), uint32_t(rgb.size()), level, w, h)
+            : decoder.transcode_slice(dst, bx, by, rgb.data(), uint32_t(rgb.size()),
+                basist::block_format::cIndices, 4, false, false, false, level, w, h);
+        if (!ok) return false;
         double ms = elapsed(sliceStart);
         if (!level) out.largestMipMS = ms;
         out.indicesMS += ms;

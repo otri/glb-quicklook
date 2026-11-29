@@ -230,9 +230,10 @@ struct ModelCLI {
     @MainActor static func main() async {
         do {
             let args = CommandLine.arguments
-            if args.dropFirst().first == "compare-split" {
-                guard args.count == 4 else { throw FrameError("Usage: glb-model-frame compare-split manifest.json dataset-directory") }
-                try compareSplit(manifest: URL(fileURLWithPath: args[2]), root: URL(fileURLWithPath: args[3]))
+            if let mode = args.dropFirst().first, ["compare-split", "compare-indices"].contains(mode) {
+                guard args.count == 4 else { throw FrameError("Usage: glb-model-frame \(mode) manifest.json dataset-directory") }
+                let run = mode == "compare-split" ? compareSplit : compareIndices
+                try run(URL(fileURLWithPath: args[2]), URL(fileURLWithPath: args[3]))
                 return
             }
             if let mode = args.dropFirst().first, ["profile-textures", "profile-texture-workers"].contains(mode) {

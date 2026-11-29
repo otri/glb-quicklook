@@ -274,14 +274,15 @@ bool prepareImage(PreparedImage &p, const ModelTextureSource &src, bool astc, bo
     auto target = etc ? KTX_TTF_ETC1_RGB : (astc ? KTX_TTF_ASTC_4x4_RGBA : KTX_TTF_RGBA32);
     if (split) {
 #if MODEL_SPLIT_ETC1S
-        if (!recoverETC1S(bytes, length, raw->baseWidth, raw->baseHeight, raw->numLevels, p.split)) return false;
+        if (!recoverETC1S(bytes, length, raw->baseWidth, raw->baseHeight, raw->numLevels, p.split,
+                          mode == ModelBatchStillIndicesMetal)) return false;
 #else
         return false;
 #endif
     } else if (transcode && !compute && !transcodeBasis(raw, target)) return false;
     p.compute = compute;
     p.format = format;
-    p.metalPack = split && mode == ModelBatchSplitMetal;
+    p.metalPack = split && (mode == ModelBatchSplitMetal || mode == ModelBatchStillIndicesMetal);
     p.info.format = etc ? ModelETC2RGB : (astc ? ModelASTC4x4 : ModelRGBA8);
     if (compute || p.metalPack) p.info.converter = ModelMetal;
     else if (split) p.info.converter = ModelSplitCPU;
@@ -416,7 +417,7 @@ bool model_image_with_info(ModelGPU *g, uint32_t slot, const uint8_t *bytes, siz
 bool model_batch_available(ModelBatchMode mode) {
     if (mode == ModelBatchLibKTX) return true;
 #if MODEL_SPLIT_ETC1S
-    return mode == ModelBatchSplitCPU || mode == ModelBatchSplitMetal;
+    return mode == ModelBatchSplitCPU || mode == ModelBatchSplitMetal || mode == ModelBatchStillIndicesMetal;
 #else
     return false;
 #endif
