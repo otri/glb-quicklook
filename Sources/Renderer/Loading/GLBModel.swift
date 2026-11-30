@@ -58,7 +58,8 @@ private struct TextureCoordinates: Hashable {
     func apply(to coordinates: [SIMD2<Float>]) -> [SIMD2<Float>] {
         guard offset != .zero || scale != .one || rotation != 0 else { return coordinates }
         let c = cos(rotation), s = sin(rotation)
-        let x = SIMD2(c, s) * scale.x, y = SIMD2(-s, c) * scale.y
+        // glTF UVs start at the upper left. Positive rotation is counterclockwise in that space.
+        let x = SIMD2(c, -s) * scale.x, y = SIMD2(s, c) * scale.y
         return coordinates.map { offset + x * $0.x + y * $0.y }
     }
 }

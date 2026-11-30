@@ -30,8 +30,10 @@ final class VertexColorTextureTests: XCTestCase {
         XCTAssertEqual(Double(base[0].x), 137, accuracy: 2)
         XCTAssertEqual(base[0].y, 0)
         XCTAssertEqual(base[0].z, 0)
-        // The transform overrides TEXCOORD_0 with TEXCOORD_1. Rotation and translation
-        // land on yellow, which normalized cyan vertex RGBA and the factor turn green.
+        // The override selects UV1 (0.25, 0.75). A positive quarter turn in glTF's
+        // downward-V space gives (0.75, -0.25). Adding (0.5, 0.5) and wrapping
+        // selects yellow, which cyan vertex color and the material factor turn green.
+        // Reversing the rotation would select the blue texel instead.
         XCTAssertEqual(base[1].x, 0)
         XCTAssertEqual(Double(base[1].y), 188, accuracy: 2)
         XCTAssertEqual(base[1].z, 0)
