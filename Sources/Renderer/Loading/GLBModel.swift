@@ -64,7 +64,7 @@ private struct TextureCoordinates: Hashable {
 }
 
 private extension ModelExtraUV {
-    init(repeating uv: SIMD2<Float>) { self.init(metallicRoughness: uv, normal: uv, occlusion: uv) }
+    init(repeating uv: SIMD2<Float>) { self.init(metallicRoughness: uv, normal: uv, occlusion: uv, emissive: uv) }
 }
 
 /// An original GLB, validated before its native buffers are opened.
@@ -73,7 +73,11 @@ public final class GLBModel {
     private let parts: [MeshPart]
     private static func maps(_ material: GLTFMaterial?) -> [GLTFTextureParams?] {
         let pbr = material?.metallicRoughness
-        return [pbr?.baseColorTexture, pbr?.metallicRoughnessTexture, material?.normalTexture, material?.occlusionTexture]
+        if material?.isUnlit == true { return [pbr?.baseColorTexture] }
+        let emission = material?.emissive
+        let emissiveMap = emission?.emissiveFactor == .zero ? nil : emission?.emissiveTexture
+        return [pbr?.baseColorTexture, pbr?.metallicRoughnessTexture, material?.normalTexture,
+                material?.occlusionTexture, emissiveMap]
     }
 
     public convenience init(_ url: URL, preflightComplete: () -> Void = {}) throws {
@@ -136,12 +140,14 @@ public final class GLBModel {
                 let mr = mappings[1].flatMap { resolved[$0] } ?? base
                 let normal = mappings[2].flatMap { resolved[$0] } ?? base
                 let ao = mappings[3].flatMap { resolved[$0] } ?? base
+                let emissive = mappings[4].flatMap { resolved[$0] } ?? base
                 if extraUV.isEmpty {
                     extraUV = vertices.map { ModelExtraUV(repeating: $0.uv) }
                 }
                 for i in positions.indices {
                     if i.isMultiple(of: 4096) { try Task.checkCancellation() }
-                    extraUV.append(ModelExtraUV(metallicRoughness: mr[i], normal: normal[i], occlusion: ao[i]))
+                    extraUV.append(ModelExtraUV(metallicRoughness: mr[i], normal: normal[i], occlusion: ao[i],
+                                                emissive: emissive[i]))
                 }
             } else {
                 // A shared mapping stays in the original vertex layout. Its coordinates
@@ -256,6 +262,9 @@ public final class GLBModel {
             bindings.occlusionStrength = m?.occlusionTexture?.scale ?? 0
             bindings.alphaMode = UInt32(m?.alphaMode.rawValue ?? 0)
             bindings.alphaCutoff = m?.alphaCutoff ?? 0.5
+            bindings.unlit = m?.isUnlit == true ? 1 : 0
+            bindings.emissiveFactor = bindings.unlit == 0 ? (m?.emissive?.emissiveFactor ?? .zero) : .zero
+            bindings.emissiveSlot = 0
             bindings.separateOcclusionSlot = 0
             bindings.clampMask = 0
             bindings.nearestMipMask = 0
@@ -271,11 +280,11 @@ public final class GLBModel {
                     guard [.repeat, .clampToEdge].contains(sampler.wrapS), [.repeat, .clampToEdge].contains(sampler.wrapT),
                           [0, 9729].contains(sampler.magFilter.rawValue), [0, 9985, 9987].contains(sampler.minMipFilter.rawValue)
                     else { throw GLBModelError("Unsupported texture sampler.") }
-                    if sampler.wrapS == .clampToEdge { bindings.clampMask |= 1 << role }
-                    if sampler.wrapT == .clampToEdge { bindings.clampMask |= 1 << (role + 4) }
+                    if sampler.wrapS == .clampToEdge { bindings.clampMask |= 1 << (role == 4 ? 8 : role) }
+                    if sampler.wrapT == .clampToEdge { bindings.clampMask |= 1 << (role == 4 ? 9 : role + 4) }
                     if sampler.minMipFilter.rawValue == 9985 { bindings.nearestMipMask |= 1 << role }
                 }
-                let key = ImageKey(id: ObjectIdentifier(image), srgb: role == 0)
+                let key = ImageKey(id: ObjectIdentifier(image), srgb: role == 0 || role == 4)
                 let slot: UInt32
                 if let existing = cache[key] { slot = existing }
                 else {
@@ -288,6 +297,8 @@ public final class GLBModel {
                 bindings.solid = 0
                 if role < 3 {
                     bindings.slots[role] = slot
+                } else if role == 4 {
+                    bindings.emissiveSlot = slot + 1
                 } else if info.texture !== pbr?.metallicRoughnessTexture?.texture ||
                             TextureCoordinates(info) != pbr?.metallicRoughnessTexture.map(TextureCoordinates.init) {
                     // Zero reuses the packed red channel. Separate maps may occupy slot zero.

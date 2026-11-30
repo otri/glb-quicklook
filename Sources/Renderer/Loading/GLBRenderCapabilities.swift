@@ -6,7 +6,7 @@ enum GLBRenderCapabilities {
     private typealias Object = [String: Any]
     private static let supportedExtensions: Set<String> = [
         "EXT_meshopt_compression", "EXT_texture_avif", "EXT_texture_webp",
-        "KHR_mesh_quantization", "KHR_texture_basisu", "KHR_texture_transform"
+        "KHR_materials_unlit", "KHR_mesh_quantization", "KHR_texture_basisu", "KHR_texture_transform"
     ]
 
     static func check(_ document: [String: Any]) throws {
@@ -20,11 +20,9 @@ enum GLBRenderCapabilities {
         guard scenes.indices.contains(selected) else { throw GLBModelError("Missing model scene.") }
         let nodes = document["nodes"] as? [Object] ?? []
         let meshes = document["meshes"] as? [Object] ?? []
-        let materials = document["materials"] as? [Object] ?? []
         let accessors = document["accessors"] as? [Object] ?? []
         var pending = scenes[selected]["nodes"] as? [Int] ?? []
         var checkedMeshes = Set<Int>()
-        var checkedMaterials = Set<Int>()
         while let index = pending.popLast() {
             try Task.checkCancellation()
             let node = nodes[index]
@@ -45,12 +43,6 @@ enum GLBRenderCapabilities {
                           fallback.allSatisfy({ accessors[$0]["bufferView"] != nil }) else {
                         throw GLBModelError("Draco geometry has no core accessor fallback.")
                     }
-                }
-                guard let material = primitive["material"] as? Int,
-                      checkedMaterials.insert(material).inserted else { continue }
-                let emission = materials[material]["emissiveFactor"] as? [Double] ?? []
-                guard emission.allSatisfy({ $0 == 0 }) else {
-                    throw GLBModelError("Emissive materials are not supported.")
                 }
             }
         }

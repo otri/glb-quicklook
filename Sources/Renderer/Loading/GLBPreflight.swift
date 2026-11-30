@@ -306,7 +306,7 @@ enum GLBPreflight {
                 let attributes = primitive["attributes"] as? [String: Any]
                 if let position = attributes?["POSITION"] as? Int {
                     let vertices = try integer(accessors[position]["count"], "accessors.count")
-                    // Position, generated normals/tangents, UVs and skin weights.
+                    // Covers the packed vertex and the optional per-texture UV buffer.
                     bytes += Double(vertices) * 96
                     let indices = primitive["indices"] as? Int
                     let count = try indices.map { try integer(accessors[$0]["count"], "accessors.count") } ?? vertices
@@ -357,11 +357,20 @@ enum GLBPreflight {
             try reference(texture["sampler"], count: samplers.count, "textures.sampler")
         }
         for material in materials {
+            if let emission = material["emissiveFactor"] {
+                guard let channels = emission as? [NSNumber], channels.count == 3,
+                      channels.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && (0...1).contains($0.doubleValue) }) else {
+                    throw fail("Invalid material emissive factor")
+                }
+            }
             var textureInfos = [material["normalTexture"], material["occlusionTexture"], material["emissiveTexture"]]
             if let pbr = material["pbrMetallicRoughness"] as? [String: Any] {
                 textureInfos += [pbr["baseColorTexture"], pbr["metallicRoughnessTexture"]]
             }
-            for info in textureInfos.compactMap({ $0 as? [String: Any] }) {
+            for value in textureInfos.compactMap({ $0 }) {
+                guard let info = value as? [String: Any], info["index"] != nil else {
+                    throw fail("Invalid material texture reference")
+                }
                 try reference(info["index"], count: textures.count, "textureInfo.index")
             }
         }

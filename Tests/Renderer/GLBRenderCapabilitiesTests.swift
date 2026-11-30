@@ -28,6 +28,16 @@ final class GLBRenderCapabilitiesTests: XCTestCase {
         try GLBRenderCapabilities.check(asset)
     }
 
+    func testRequiredUnlitAndCoreEmissiveMaterialsAreSupported() throws {
+        var asset = document
+        asset["extensionsUsed"] = ["KHR_materials_unlit"]
+        asset["extensionsRequired"] = ["KHR_materials_unlit"]
+        asset["materials"] = [[:], ["extensions": ["KHR_materials_unlit": [:]]]]
+        try GLBRenderCapabilities.check(asset)
+        asset["materials"] = [[:], ["emissiveFactor": [0.3, 0.7, 1]]]
+        try GLBRenderCapabilities.check(asset)
+    }
+
     func testUnknownRequiredExtensionNamesTheMissingCapability() {
         var asset = document
         asset["extensionsRequired"] = ["EXAMPLE_unknown"]
