@@ -49,6 +49,30 @@
       "path": "Models/ChairDamaskPurplegold/glTF-Binary/ChairDamaskPurplegold.glb",
       "size": 2028924,
       "sha256": "9862ff753f25ca6738bf5924afbfde01b794fae73db3f94bcd8cdc7cc570d9bb"
+    },
+    {
+      "name": "NormalTangentTest",
+      "path": "Models/NormalTangentTest/glTF-Binary/NormalTangentTest.glb",
+      "size": 1796996,
+      "sha256": "5ac0932355ae1ea05a7485eeddcc3f1fbe56c678e00b519075feced80e9e9d6a"
+    },
+    {
+      "name": "NormalTangentMirrorTest",
+      "path": "Models/NormalTangentMirrorTest/glTF-Binary/NormalTangentMirrorTest.glb",
+      "size": 1567084,
+      "sha256": "31ce5f3c873fc55531a17ccacf001e3d1d482a508695aa826fa79cc196e0ce78"
+    },
+    {
+      "name": "TextureSettingsTest",
+      "path": "Models/TextureSettingsTest/glTF-Binary/TextureSettingsTest.glb",
+      "size": 42840,
+      "sha256": "44013a0602cbbdcaf703905ed47cc6b6fb49f067d7de0e1a0a568a5bbfa9d769"
+    },
+    {
+      "name": "NegativeScaleTest",
+      "path": "Models/NegativeScaleTest/glTF-Binary/NegativeScaleTest.glb",
+      "size": 62568,
+      "sha256": "ea8c41fd0630f03adcf7a5c06bf86d7b850fa510b6f07cc51eb1fccc205a50f2"
     }
   ]
 }

@@ -12,12 +12,16 @@ From the project root, run `make compatibility-test` to fetch and render the sui
 | ChairDamaskPurplegold | Core base color, metallic-roughness, and normal texture transforms; UV1 occlusion; optional sheen and specular | © 2021 Wayfair; Eric Chadwick, CC BY 4.0 |
 | BoxAnimated | Rigid translation and rotation animation | © 2017 Cesium, CC BY 4.0 |
 | UnlitTest | Required `KHR_materials_unlit` | © 2019 Analytical Graphics, Inc.; Ed Mackey, CC BY 4.0 |
+| TextureSettingsTest | Single- and double-sided materials; repeat, clamp, and mirrored-repeat samplers | © 2017 Analytical Graphics, Inc.; Ed Mackey, CC BY 4.0 |
+| NegativeScaleTest | Negative-scale winding, culling, and normals | © 2023 Analytical Graphics, Inc.; Ed Mackey, CC BY 4.0 |
+| NormalTangentTest | Normal mapping with generated tangents | © 2018 Analytical Graphics, Inc.; Ed Mackey, CC0 1.0 |
+| NormalTangentMirrorTest | Normal mapping with supplied tangents and mirrored geometry | © 2018 Analytical Graphics, Inc.; Ed Mackey, CC BY 4.0 |
 
 See each model's `Models/<name>/README.md` at the pinned [upstream revision](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models) for details and reference images. License texts: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode), [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode), and [Khronos trademark terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/LICENSES/LicenseRef-LegalMark-Khronos.txt).
 
 This compact suite does not cover skinning, morph animation, compressed geometry or textures, or the full range of material extensions. Downloading or parsing a sample does not establish visual or animation compatibility; compare rendered results with upstream references.
 
-All eight samples produce visible pixels in the offscreen Metal harness. Upstream TextureTransformTest has no original binary GLB at this revision.
+All twelve samples produce visible pixels in the offscreen Metal harness. Upstream TextureTransformTest has no original binary GLB at this revision.
 
 Visual checks on the three material samples confirmed:
 
