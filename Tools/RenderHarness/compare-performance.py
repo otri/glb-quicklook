@@ -49,6 +49,8 @@ def main():
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--warmups", type=int, default=2)
+    parser.add_argument("--redraw-pairs", type=int, default=8, help="Even number of paired GPU profiles")
+    parser.add_argument("--redraw-only", action="store_true", help="Run just the GPU profiles for the positional models")
     parser.add_argument("--redraw", type=Path, action="append", default=[],
                         help="Also measure steady GPU redraws for this asset (repeatable)")
     parser.add_argument("--check-regressions", action="store_true",
@@ -59,9 +61,14 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="Raw paired JSONL results")
     parser.add_argument("models", type=Path, nargs="+")
     args = parser.parse_args()
+    if args.regression_percent < 0 or min(args.first_frame_floor_ms, args.redraw_floor_ms) < 0:
+        parser.error("Regression thresholds must be nonnegative")
     if args.rounds < 2 or args.warmups < 1:
         parser.error("Use at least one warmup and two measured rounds")
-    paths = [p.resolve(strict=True) for p in args.models]
+    if args.redraw_pairs < 2 or args.redraw_pairs % 2:
+        parser.error("Use an even number of at least two redraw pairs")
+    paths = [] if args.redraw_only else [p.resolve(strict=True) for p in args.models]
+    redraw_paths = args.models if args.redraw_only else args.redraw
     binaries = {key: getattr(args, key).resolve(strict=True) for key in order(0)}
     by_model = {p: [] for p in paths}
     errors = 0
@@ -76,7 +83,7 @@ def main():
         with ExitStack() as stack:
             processes = {key: stack.enter_context(subprocess.Popen(
                 [binary, "verify-models"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                text=True, bufsize=1)) for key, binary in binaries.items()}
+                text=True, bufsize=1)) for key, binary in binaries.items() if paths}
             try:
                 for lap in range(-args.warmups, args.rounds):
                     for offset in range(len(paths)):
@@ -92,7 +99,8 @@ def main():
             finally:
                 for process in processes.values():
                     process.stdin.close()
-        print("First frame (ms)                        baseline p50/p95   candidate p50/p95    pixels baseline/candidate")
+        if paths:
+            print("First frame (ms)                        baseline p50/p95   candidate p50/p95    pixels baseline/candidate")
         for path, pairs in by_model.items():
             stats, pixels, medians = [], [], []
             for key in order(0):
@@ -105,10 +113,10 @@ def main():
             print(f"{path.name:35s} {stats[0]:>18} {stats[1]:>18}    {'/'.join(pixels)}")
             if len(medians) == 2:
                 check("First frame", path, *medians, args.first_frame_floor_ms)
-        for path in args.redraw:
+        for path in redraw_paths:
             path = path.resolve(strict=True)
             draw_medians = {key: [] for key in order(0)}
-            for lap in range(2):
+            for lap in range(args.redraw_pairs):
                 pair = {"path": str(path), "round": lap, "stage": "redraw"}
                 for key in order(lap):
                     pair[key] = redraw(binaries[key], path)
@@ -118,7 +126,7 @@ def main():
                       f"baseline {pair['baseline'][7]}, candidate {pair['candidate'][7]}")
             check("All-effects redraw", path, *(median(draw_medians[k]) for k in order(0)),
                   args.redraw_floor_ms)
-    print(f"{len(regressions)} threshold exceedances across {len(paths)} load and {len(args.redraw)} redraw cases")
+    print(f"{len(regressions)} threshold exceedances across {len(paths)} load and {len(redraw_paths)} redraw cases")
     for finding in regressions:
         print(finding)
     if args.check_regressions and regressions:
