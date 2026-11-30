@@ -26,7 +26,7 @@
 "Buffer view exceeds its buffer or has an invalid stride" = "Buffer view exceeds its buffer or has an invalid stride";
 "Invalid accessor type" = "Invalid accessor type";
 "Empty accessor" = "Empty accessor";
-"Sparse accessors are not supported by this viewer" = "Sparse accessors are not supported by this viewer";
+"Invalid sparse accessor" = "Invalid sparse accessor";
 "Invalid accessor buffer view" = "Invalid accessor buffer view";
 "Accessor exceeds its buffer view or has invalid alignment" = "Accessor exceeds its buffer view or has invalid alignment";
 "Nonfinite accessor data" = "Nonfinite accessor data";

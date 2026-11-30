@@ -91,7 +91,9 @@ public final class GLBModel {
     init(validatedURL url: URL, budget: ModelLoadBudget) throws {
         self.budget = budget
         try Task.checkCancellation()
-        parts = try sceneParts(GLTFAsset(url: url))
+        let asset = try GLTFAsset(url: url)
+        try validateDecodedSparseAccessors(asset)
+        parts = try sceneParts(asset)
     }
 
     public func uploadGeometry(to gpu: OpaquePointer, rotatingNode: String? = nil,
@@ -106,17 +108,17 @@ public final class GLBModel {
             let usedMappings = mappings.compactMap { $0 }
             let primary = usedMappings.first
             let textured = primary != nil
-            guard let pa = prim.attribute(forName: "POSITION")?.accessor, pa.sparse == nil,
+            guard let pa = prim.attribute(forName: "POSITION")?.accessor,
                   let positions = packedFloat3Array(for: pa), !positions.isEmpty,
                   vertices.count + positions.count <= Int(UInt32.max) else { throw GLBModelError("Invalid vertex positions.") }
             let normal = prim.attribute(forName: "NORMAL")?.accessor
             let normals = normal.flatMap(packedFloat3Array)
-            guard normal == nil || (normals?.count == positions.count && normal?.sparse == nil) else {
+            guard normal == nil || normals?.count == positions.count else {
                 throw GLBModelError("Invalid normals.")
             }
             func readUVs(_ set: Int) throws -> [SIMD2<Float>] {
                 guard let accessor = prim.attribute(forName: "TEXCOORD_\(set)")?.accessor,
-                      accessor.sparse == nil, accessor.count == positions.count,
+                      accessor.count == positions.count,
                       let coords = packedFloat2Array(for: accessor), coords.count == positions.count else {
                     throw GLBModelError("Missing or invalid TEXCOORD_\(set).")
                 }
@@ -164,7 +166,7 @@ public final class GLBModel {
             }
             var colors: [SIMD4<Float>]?
             if let accessor = prim.attribute(forName: "COLOR_0")?.accessor {
-                guard accessor.sparse == nil, accessor.count == positions.count else {
+                guard accessor.count == positions.count else {
                     throw GLBModelError("Invalid vertex color accessor.")
                 }
                 if accessor.dimension == .vector3 {
@@ -176,7 +178,7 @@ public final class GLBModel {
             }
             let first = UInt32(vertices.count)
             if let accessor = prim.indices {
-                guard accessor.sparse == nil, let source = packedUInt32Array(for: accessor), !source.isEmpty,
+                guard let source = packedUInt32Array(for: accessor), !source.isEmpty,
                       source.count.isMultiple(of: 3), indices.count + source.count <= Int(UInt32.max) else {
                     throw GLBModelError("Invalid triangle indices.")
                 }

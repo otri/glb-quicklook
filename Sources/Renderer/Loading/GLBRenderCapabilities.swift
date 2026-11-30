@@ -40,7 +40,7 @@ enum GLBRenderCapabilities {
                     var fallback = Array(attributes.values)
                     if let indices = primitive["indices"] as? Int { fallback.append(indices) }
                     guard attributes["POSITION"] != nil,
-                          fallback.allSatisfy({ accessors[$0]["bufferView"] != nil }) else {
+                          fallback.allSatisfy({ accessors[$0]["bufferView"] != nil || accessors[$0]["sparse"] != nil }) else {
                         throw GLBModelError("Draco geometry has no core accessor fallback.")
                     }
                 }

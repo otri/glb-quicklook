@@ -26,7 +26,7 @@
 "Buffer view exceeds its buffer or has an invalid stride" = "バッファービューがバッファーの範囲を超えているか、ストライドが無効です";
 "Invalid accessor type" = "アクセサーの型が無効です";
 "Empty accessor" = "アクセサーが空です";
-"Sparse accessors are not supported by this viewer" = "このビューアはスパースアクセサーに対応していません";
+"Invalid sparse accessor" = "スパースアクセサーが無効です";
 "Invalid accessor buffer view" = "アクセサーのバッファービューが無効です";
 "Accessor exceeds its buffer view or has invalid alignment" = "アクセサーがバッファービューの範囲を超えているか、アラインメントが無効です";
 "Nonfinite accessor data" = "アクセサーに有限値でないデータが含まれています";

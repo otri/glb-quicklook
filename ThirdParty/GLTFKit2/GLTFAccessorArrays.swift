@@ -38,25 +38,82 @@ func packedStride(for accessor: GLTFAccessor) -> Int {
     return size
 }
 
-// Check the actual native buffer too, including buffers produced by decoders.
-func accessorIsInBounds(_ accessor: GLTFAccessor) -> Bool {
-    guard let view = accessor.bufferView, let data = view.buffer.data,
-          accessor.count > 0, accessor.offset >= 0, view.offset >= 0,
-          view.length >= 0, view.offset <= data.count,
-          view.length <= data.count - view.offset else { return false }
-    let size = packedStride(for: accessor)
+// Validate the actual decoded ranges before GLTFKit2 applies sparse overrides.
+private func viewContains(_ view: GLTFBufferView, offset: Int, size: Int, count: Int, alignment: Int) -> Bool {
+    guard let data = view.buffer.data, count > 0, size > 0, offset >= 0, view.offset >= 0,
+          view.length >= 0, view.offset <= data.count, view.length <= data.count - view.offset,
+          offset <= view.length, size <= view.length - offset else { return false }
     let stride = view.stride == 0 ? size : view.stride
-    guard size > 0, stride >= size, accessor.offset <= view.length,
-          size <= view.length - accessor.offset else { return false }
+    return stride >= size && stride % alignment == 0 && offset % alignment == 0 &&
+        view.offset % alignment == 0 && count - 1 <= (view.length - offset - size) / stride
+}
+
+func accessorIsInBounds(_ accessor: GLTFAccessor) -> Bool {
+    let size = packedStride(for: accessor)
     let alignment: Int
     switch accessor.componentType {
     case .float, .unsignedInt: alignment = 4
     case .short, .unsignedShort: alignment = 2
     default: alignment = 1
     }
-    return view.offset % alignment == 0 && accessor.offset % alignment == 0
-        && stride % alignment == 0
-        && (accessor.count - 1) <= (view.length - accessor.offset - size) / stride
+    guard size > 0, accessor.count > 0, accessor.count <= Int.max / size else { return false }
+    if let base = accessor.bufferView {
+        guard viewContains(base, offset: accessor.offset, size: size, count: accessor.count, alignment: alignment) else { return false }
+    } else if accessor.sparse == nil || accessor.offset != 0 { return false }
+    guard let sparse = accessor.sparse else { return true }
+    let width: Int
+    switch sparse.indexComponentType {
+    case .unsignedByte: width = 1
+    case .unsignedShort: width = 2
+    case .unsignedInt: width = 4
+    default: return false
+    }
+    guard sparse.count <= accessor.count, accessor.count <= Int(Int32.max),
+          sparse.indices.stride == 0, sparse.values.stride == 0,
+          viewContains(sparse.indices, offset: sparse.indexOffset, size: width, count: sparse.count, alignment: width),
+          viewContains(sparse.values, offset: sparse.valueOffset, size: size, count: sparse.count, alignment: alignment),
+          let data = sparse.indices.buffer.data else { return false }
+    let offset = sparse.indices.offset + sparse.indexOffset
+    return data.withUnsafeBytes { raw in
+        var previous = -1
+        for i in 0..<sparse.count {
+            let index = sparseIndex(raw, at: offset + i * width, width: width)
+            guard index > previous, index < accessor.count else { return false }
+            previous = index
+        }
+        return true
+    }
+}
+
+// Dense reads keep their original strided storage. Sparse reads use the native
+// packer for both zero-initialized and interleaved bases.
+func accessorStorage(_ accessor: GLTFAccessor) -> (Data, Int, Int)? {
+    guard accessorIsInBounds(accessor) else { return nil }
+    let size = packedStride(for: accessor)
+    if accessor.sparse == nil, let view = accessor.bufferView, let data = view.buffer.data {
+        return (data, view.offset + accessor.offset, view.stride == 0 ? size : view.stride)
+    }
+    let packed = GLTFPackedDataForAccessor(accessor)
+    guard packed.count == accessor.count * size else { return nil }
+    return (packed, 0, size)
+}
+
+// GPU instancing can also read accessors through GLTFKit2 directly.
+func validateDecodedSparseAccessors(_ asset: GLTFAsset) throws {
+    for accessor in asset.accessors where accessor.sparse != nil {
+        try Task.checkCancellation()
+        guard accessorIsInBounds(accessor) else { throw ViewerModelError.invalidModel("Invalid sparse accessor") }
+        if accessor.componentType == .float,
+           accessor.sparse?.values.meshoptCompression != nil || accessor.bufferView?.meshoptCompression != nil {
+            guard let (data, _, _) = accessorStorage(accessor) else { throw ViewerModelError.invalidModel("Invalid sparse accessor") }
+            try data.withUnsafeBytes { raw in
+                for (index, value) in raw.bindMemory(to: Float.self).enumerated() {
+                    if index.isMultiple(of: 4096) { try Task.checkCancellation() }
+                    guard value.isFinite else { throw ViewerModelError.invalidModel("Nonfinite accessor data") }
+                }
+            }
+        }
+    }
 }
 
 func packedFloatArray(for accessor: GLTFAccessor) -> [Float]? {
@@ -65,11 +122,8 @@ func packedFloatArray(for accessor: GLTFAccessor) -> [Float]? {
         print("[GLTFKit2] Unsupported scalar component type for conversion to packed float array: \(accessor.componentType). Please file an issue if you see this message.")
         return nil
     }
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data, accessorIsInBounds(accessor) else { return nil }
+    guard let (bufferData, offset, inputStride) = accessorStorage(accessor) else { return nil }
     let valueCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let inputStride = bufferView.stride == 0 ? MemoryLayout<Float>.stride : bufferView.stride
     let values = [Float](unsafeUninitializedCapacity: valueCount) { buffer, initializedCount in
         bufferData.withUnsafeBytes({ rawPtr in
             // TODO: Fast path when stride == 4
@@ -87,11 +141,9 @@ func packedFloatArray(for accessor: GLTFAccessor) -> [Float]? {
 // Preserve the strided float fast path. For quantized mesh attributes, use
 // GLTFKit2's glTF normalization rules after unpacking interleaved components.
 private func floatVectorStorage(_ accessor: GLTFAccessor) -> (Data, Int, Int)? {
-    guard accessorIsInBounds(accessor), let view = accessor.bufferView, let data = view.buffer.data else { return nil }
-    if accessor.componentType == .float {
-        return (data, view.offset + accessor.offset, view.stride == 0 ? packedStride(for: accessor) : view.stride)
-    }
-    guard [.byte, .unsignedByte, .short, .unsignedShort].contains(accessor.componentType), accessor.sparse == nil else { return nil }
+    if accessor.componentType == .float { return accessorStorage(accessor) }
+    guard [.byte, .unsignedByte, .short, .unsignedShort].contains(accessor.componentType),
+          accessorIsInBounds(accessor) else { return nil }
     let packed = GLTFPackedDataForAccessor(accessor)
     guard packed.count == accessor.count * packedStride(for: accessor) else { return nil }
     let floats = GLTFTransformPackedDataToFloat(packed, accessor)
@@ -146,11 +198,8 @@ func packedQuatfArray(for accessor: GLTFAccessor) -> [simd_quatf]? {
         print("[GLTFKit2] Unsupported quaternion component type: \(accessor.componentType). Please file an issue if you see this message.")
         return nil
     }
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data, accessorIsInBounds(accessor) else { return nil }
+    guard let (bufferData, offset, elementStride) = accessorStorage(accessor) else { return nil }
     let vertexCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let elementStride = (bufferView.stride != 0) ? bufferView.stride : packedStride(for: accessor)
     let vectors = [simd_quatf](unsafeUninitializedCapacity: vertexCount) { buffer, initializedCount in
         bufferData.withUnsafeBytes { rawPtr in
             guard let basePtr = rawPtr.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
@@ -186,12 +235,10 @@ func packedFloat4Array(for accessor: GLTFAccessor) -> [SIMD4<Float>]? {
 func packedUInt32Array(for accessor: GLTFAccessor) -> [UInt32]? {
     guard accessor.dimension == .scalar,
           [.unsignedByte, .unsignedShort, .unsignedInt].contains(accessor.componentType),
-          accessor.bufferView?.stride == 0 else { return nil }
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data, accessorIsInBounds(accessor) else { return nil }
+          (accessor.bufferView?.stride ?? 0) == 0 else { return nil }
+    guard let (bufferData, offset, _) = accessorStorage(accessor) else { return nil }
 
     let indexCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
     let indices = [UInt32](unsafeUninitializedCapacity: indexCount) { buffer, initializedCount in
         bufferData.withUnsafeBytes({ rawPtr in
             switch accessor.componentType {

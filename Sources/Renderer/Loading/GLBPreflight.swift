@@ -1,6 +1,14 @@
 import CoreFoundation
 import Foundation
 
+func sparseIndex(_ bytes: UnsafeRawBufferPointer, at offset: Int, width: Int) -> Int {
+    switch width {
+    case 1: return Int(bytes[offset])
+    case 2: return Int(UInt16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt16.self)))
+    default: return Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+    }
+}
+
 /// Validate container boundaries and the data consumed by the native converter
 /// before GLTFKit2 constructs or traverses its object graph. This is a focused
 /// safety check, not a complete implementation of the glTF specification.
@@ -201,43 +209,75 @@ enum GLBPreflight {
                   let components = dimensions[type] else { throw fail("Invalid accessor type") }
             let count = try integer(accessor["count"], "accessors.count")
             guard count > 0 else { throw fail("Empty accessor") }
-            // The source converter reads dense buffer views; do not silently
-            // ignore sparse overrides or let the parser expand unchecked counts.
-            guard accessor["sparse"] == nil else { throw fail("Sparse accessors are not supported by this viewer") }
-            guard let viewValue = accessor["bufferView"] else { continue }
-            let viewIndex = try integer(viewValue, "accessors.bufferView")
-            guard viewIndex < views.count else { throw fail("Invalid accessor buffer view") }
-            let view = views[viewIndex]
-            let length = try integer(view["byteLength"], "bufferViews.byteLength")
-            let start = try integer(accessor["byteOffset"], "accessors.byteOffset", default: 0)
             var elementSize = components * componentSize
             if type == "MAT2" || type == "MAT3" {
                 let columns = type == "MAT2" ? 2 : 3
                 elementSize = ((columns * componentSize + 3) / 4 * 4) * columns
             }
-            let stride = try integer(view["byteStride"], "bufferViews.byteStride", default: elementSize)
-            let viewOffset = try integer(view["byteOffset"], "bufferViews.byteOffset", default: 0)
-            guard start <= length, elementSize <= length - start, stride >= elementSize,
-                  (count - 1) <= (length - start - elementSize) / stride,
-                  start % componentSize == 0, viewOffset % componentSize == 0 else {
-                throw fail("Accessor exceeds its buffer view or has invalid alignment")
-            }
-            if component == 5126 {
+            func validateStorage(_ storage: [String: Any], count: Int, size: Int,
+                                 alignment: Int, sparse: Bool, checkFloats: Bool) throws -> (Data, Int)? {
+                let index = try integer(storage["bufferView"], "accessors.bufferView")
+                guard index < views.count else { throw fail("Invalid accessor buffer view") }
+                let view = views[index]
+                let length = try integer(view["byteLength"], "bufferViews.byteLength")
+                let start = try integer(storage["byteOffset"], "accessors.byteOffset", default: 0)
+                let stride = try integer(view["byteStride"], "bufferViews.byteStride", default: size)
+                let offset = try integer(view["byteOffset"], "bufferViews.byteOffset", default: 0)
+                guard start <= length, size <= length - start, stride >= size,
+                      count - 1 <= (length - start - size) / stride,
+                      start % alignment == 0, offset % alignment == 0,
+                      !sparse || (view["byteStride"] == nil && view["target"] == nil) else {
+                    throw fail("Accessor exceeds its buffer view or has invalid alignment")
+                }
+                if (view["extensions"] as? [String: Any])?[meshopt] != nil { return nil }
                 let buffer = try integer(view["buffer"], "bufferViews.buffer")
-                // Compressed floats are checked on the decoded view after GLTFKit2 loads it.
-                if (view["extensions"] as? [String: Any])?[meshopt] != nil { continue }
-                guard let bytes = bufferBytes[buffer] else { throw fail("Invalid meshopt buffer") }
-                try bytes.withUnsafeBytes { raw in
-                    for element in 0..<count {
-                        if element.isMultiple(of: 4096) { try Task.checkCancellation() }
-                        for channel in 0..<components {
-                            let bits = raw.loadUnaligned(fromByteOffset: viewOffset + start + element * stride + channel * 4, as: UInt32.self)
-                            guard Float(bitPattern: UInt32(littleEndian: bits)).isFinite else {
-                                throw fail("Nonfinite accessor data")
+                guard let data = bufferBytes[buffer] else { throw fail("Invalid meshopt buffer") }
+                if checkFloats {
+                    try data.withUnsafeBytes { raw in
+                        for element in 0..<count {
+                            if element.isMultiple(of: 4096) { try Task.checkCancellation() }
+                            for channel in 0..<components {
+                                let bits = raw.loadUnaligned(fromByteOffset: offset + start + element * stride + channel * 4, as: UInt32.self)
+                                guard Float(bitPattern: UInt32(littleEndian: bits)).isFinite else {
+                                    throw fail("Nonfinite accessor data")
+                                }
                             }
                         }
                     }
                 }
+                return (data, offset + start)
+            }
+            if accessor["bufferView"] != nil {
+                _ = try validateStorage(accessor, count: count, size: elementSize,
+                                        alignment: componentSize, sparse: false, checkFloats: component == 5126)
+            }
+            if let value = accessor["sparse"] {
+                guard let sparse = value as? [String: Any], let indices = sparse["indices"] as? [String: Any],
+                      let values = sparse["values"] as? [String: Any],
+                      accessor["bufferView"] != nil || accessor["byteOffset"] == nil else {
+                    throw fail("Invalid sparse accessor")
+                }
+                let overrides = try integer(sparse["count"], "sparse.count")
+                let indexType = try integer(indices["componentType"], "sparse.indices.componentType")
+                guard overrides > 0, overrides <= count, count <= Int(Int32.max),
+                      [5121, 5123, 5125].contains(indexType), let width = componentSizes[indexType] else {
+                    throw fail("Invalid sparse accessor")
+                }
+                try budget.reserve(ram: Double(count) * Double(elementSize + components * 4))
+                if let (data, offset) = try validateStorage(indices, count: overrides, size: width,
+                                                            alignment: width, sparse: true, checkFloats: false) {
+                    try data.withUnsafeBytes { raw in
+                        var previous = -1
+                        for i in 0..<overrides {
+                            if i.isMultiple(of: 4096) { try Task.checkCancellation() }
+                            let index = sparseIndex(raw, at: offset + i * width, width: width)
+                            guard index > previous, index < count else { throw fail("Invalid sparse accessor") }
+                            previous = index
+                        }
+                    }
+                }
+                _ = try validateStorage(values, count: overrides, size: elementSize,
+                                        alignment: componentSize, sparse: true, checkFloats: component == 5126)
             }
         }
 

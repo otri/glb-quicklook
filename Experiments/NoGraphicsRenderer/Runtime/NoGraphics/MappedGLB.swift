@@ -58,7 +58,7 @@ public final class MappedGLB {
         }
         func stream(_ ref: Any?, type: String, components: [Int]) throws -> (offset: Int, stride: Int, count: UInt32, meta: Object) {
             let a = try object("accessors", ref)
-            guard a["type"] as? String == type, let component = a["componentType"] as? Int, components.contains(component),
+            guard a["sparse"] == nil, a["type"] as? String == type, let component = a["componentType"] as? Int, components.contains(component),
                   (a["normalized"] as? Bool ?? false) == false, let count = a["count"] as? Int,
                   count > 0, let count32 = UInt32(exactly: count) else { throw Unsupported("Incompatible accessor layout") }
             let v = try view(a["bufferView"])

@@ -25,25 +25,21 @@ func packedUShort4Array(for accessor: GLTFAccessor) -> [SIMD4<UInt16>]? {
     if (accessor.componentType != .unsignedByte && accessor.componentType != .unsignedShort) || (accessor.dimension != .vector4) {
         return nil
     }
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data, accessorIsInBounds(accessor) else { return nil }
+    guard let (bufferData, offset, sourceStride) = accessorStorage(accessor) else { return nil }
 
     let vectorCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
     let vectors = [SIMD4<UInt16>](unsafeUninitializedCapacity: vectorCount) { destPtr, initializedCount in
         bufferData.withUnsafeBytes({ sourcePtr in
             initializedCount = 0
             guard let accessorBase = sourcePtr.baseAddress?.advanced(by: offset) else { return }
             switch accessor.componentType {
             case .unsignedByte:
-                let sourceStride = (bufferView.stride == 0) ? MemoryLayout<SIMD4<UInt8>>.stride : bufferView.stride
                 for i in 0..<vectorCount {
                     let components = accessorBase.advanced(by: sourceStride * i).bindMemory(to: UInt8.self, capacity: 4)
                     destPtr[i] = SIMD4<UInt16>(UInt16(components[0]), UInt16(components[1]), UInt16(components[2]), UInt16(components[3]))
                 }
                 initializedCount = vectorCount
             case .unsignedShort:
-                let sourceStride = (bufferView.stride == 0) ? MemoryLayout<SIMD4<UInt16>>.stride : bufferView.stride
                 if sourceStride == MemoryLayout<SIMD4<UInt16>>.stride {
                     // Source buffer view is packed; copy everything in one shot
                     memcpy(UnsafeMutableRawPointer(destPtr.baseAddress!), accessorBase, sourceStride * vectorCount)
@@ -68,11 +64,8 @@ func packedFloat4x4(for accessor: GLTFAccessor) -> [simd_float4x4]? {
     if (accessor.componentType != .float) || (accessor.dimension != .matrix4) {
         return nil
     }
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data, accessorIsInBounds(accessor) else { return nil }
+    guard let (bufferData, offset, sourceStride) = accessorStorage(accessor) else { return nil }
 
-    let sourceStride = bufferView.stride == 0 ? MemoryLayout<simd_float4x4>.stride : bufferView.stride
-    let offset = bufferView.offset + accessor.offset
     let matrices = [simd_float4x4].init(unsafeUninitializedCapacity: accessor.count) { destPtr, initializedCount in
         bufferData.withUnsafeBytes { sourceBase in
             guard let accessorBase = sourceBase.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
@@ -393,7 +386,8 @@ public class ViewerGLTFRealityKitLoader {
         try Task.checkCancellation()
         progress?(.parsing)
         let asset = try GLTFAsset(url: url)
-        for accessor in asset.accessors where accessor.componentType == .float && accessor.bufferView?.meshoptCompression != nil {
+        try validateDecodedSparseAccessors(asset)
+        for accessor in asset.accessors where accessor.sparse == nil && accessor.componentType == .float && accessor.bufferView?.meshoptCompression != nil {
             guard accessorIsInBounds(accessor) else { throw ViewerModelError.invalidModel("Invalid meshopt buffer") }
             let packed = GLTFPackedDataForAccessor(accessor)
             guard packed.count == accessor.count * packedStride(for: accessor) else {

@@ -63,6 +63,8 @@ final class GLBRenderCapabilitiesTests: XCTestCase {
         let primitive: Object = ["attributes": ["POSITION": 0], "extensions": ["KHR_draco_mesh_compression": [:]]]
         asset["meshes"] = [[:], ["primitives": [primitive]]]
         try GLBRenderCapabilities.check(asset)
+        asset["accessors"] = [["count": 3, "sparse": ["count": 2]] as Object]
+        try GLBRenderCapabilities.check(asset)
         asset["accessors"] = [["count": 3]]
         XCTAssertThrowsError(try GLBRenderCapabilities.check(asset)) {
             XCTAssertTrue($0.localizedDescription.contains("Draco"))
