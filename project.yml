@@ -60,6 +60,7 @@ targets:
       - GLBQuickLook
       - Localization
       - Shared
+      - ModelLoading
       - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
       - path: ThirdParty/GLTFKit2
         includes: ["GLTFAccessorArrays.swift"]
@@ -106,6 +107,7 @@ targets:
       - PreviewExtension
       - Localization
       - Shared
+      - ModelLoading
       - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
       - path: ThirdParty/GLTFKit2
         includes: ["GLTFAccessorArrays.swift"]
@@ -151,6 +153,7 @@ targets:
     sources:
       - Tests
       - Shared
+      - ModelLoading
       - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
       - path: ThirdParty/GLTFKit2
         includes: ["GLTFAccessorArrays.swift"]
@@ -175,6 +178,7 @@ targets:
     sources:
       - Tools/FuzzProbe
       - Shared
+      - ModelLoading
       - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
       - path: ThirdParty/GLTFKit2
         includes: ["GLTFAccessorArrays.swift"]

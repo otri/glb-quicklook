@@ -22,7 +22,7 @@ Local changes:
 - Import the framework's public types; rename the loader to avoid calling the
   binary's original converter.
 - Validate GLB container, resource ranges, references, finite accessor data, and
-  node hierarchy before native parsing (`Shared/GLBPreflight.swift`).
+  node hierarchy before native parsing (`ModelLoading/GLBPreflight.swift`).
 - Propagate scene, mesh, and Metal initialization errors instead of trapping.
 - Check native accessor ranges/alignment before unsafe reads, including buffers
   supplied by resource decoders. Validate triangle indices before mesh creation.

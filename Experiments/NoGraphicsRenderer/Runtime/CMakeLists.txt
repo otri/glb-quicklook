@@ -57,8 +57,8 @@ if(EXISTS "${KTX}/libktx.a")
     target_link_libraries(model_metal PRIVATE "-framework Metal" "-framework Foundation" "-framework QuartzCore")
     target_link_libraries(model_gpu PRIVATE model_metal "${KTX}/libktx.a")
     set(GLB_SHARED_SOURCES
-        "${REPO}/Shared/GLBPreflight.swift" "${REPO}/Shared/ModelLoadBudget.swift"
-        "${REPO}/Shared/ViewerModelError.swift" "${REPO}/Shared/EntityFraming.swift")
+        "${REPO}/ModelLoading/GLBPreflight.swift" "${REPO}/ModelLoading/ModelLoadBudget.swift"
+        "${REPO}/ModelLoading/ViewerModelError.swift" "${REPO}/Shared/EntityFraming.swift")
     set(MAPPED_SOURCES NoGraphics/MappedGLB.swift ${GLB_SHARED_SOURCES})
     list(TRANSFORM MAPPED_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" REGEX "^[^/]")
     add_custom_command(OUTPUT libMappedGLB.a MappedGeometry.swiftmodule
