@@ -17,7 +17,7 @@ final class WelcomeWindowTests: XCTestCase {
     func testDropUsesCurrentWindowFirstAndPreservesFileOrder() throws {
         let first = try welcomeFile
         let second = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("TestAssets/QuantizedTriangle.glb")
+            .appendingPathComponent("Fixtures/QuantizedTriangle.glb")
         let invalid = [URL(fileURLWithPath: #filePath), URL(string: "https://example.com/model.glb")!,
                        first.deletingLastPathComponent()]
         var current: [URL] = [], others: [URL] = []

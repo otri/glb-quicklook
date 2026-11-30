@@ -7,7 +7,7 @@ final class PreviewLifecycleTests: XCTestCase {
     @MainActor
     func testMetalPreviewDrawsAfterAttachmentAndReplacement() async throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("TestAssets/Fuzz/valid_triangle.glb")
+            .deletingLastPathComponent().appendingPathComponent("Fixtures/Fuzz/valid_triangle.glb")
         let url = ProcessInfo.processInfo.environment["GLB_PREVIEW_MODEL"].map(URL.init(fileURLWithPath:)) ?? fixture
         let controller = PreviewViewController()
         let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
@@ -48,7 +48,7 @@ final class PreviewLifecycleTests: XCTestCase {
 
     private var control: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("TestAssets/Fuzz/valid_triangle.glb")
+            .appendingPathComponent("Fixtures/Fuzz/valid_triangle.glb")
     }
 
     @MainActor

@@ -5,7 +5,7 @@ import XCTest
 final class GLBPreflightTests: XCTestCase {
     private var corpus: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("TestAssets/Fuzz")
+            .deletingLastPathComponent().appendingPathComponent("Fixtures/Fuzz")
     }
 
     func testControlsAndConversionCandidatesReachTheNativeLoader() throws {

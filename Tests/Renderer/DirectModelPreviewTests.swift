@@ -6,7 +6,7 @@ import XCTest
 
 final class DirectModelPreviewTests: XCTestCase {
     private let assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("TestAssets")
+        .deletingLastPathComponent().appendingPathComponent("Fixtures")
 
     @MainActor
     func testAVIFBaseColorAndIndependentOcclusionSampler() async throws {

@@ -10,7 +10,7 @@ import struct
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_OUTPUT = ROOT / "TestAssets" / "Fuzz"
+DEFAULT_OUTPUT = ROOT / "Tests" / "Fixtures" / "Fuzz"
 JSON_CHUNK = 0x4E4F534A
 BIN_CHUNK = 0x004E4942
 

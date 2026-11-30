@@ -84,7 +84,7 @@ def matches(expected, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, default=ROOT / "build/Build/Products/Debug/FuzzProbe")
-    parser.add_argument("--corpus", type=Path, default=ROOT / "TestAssets/Fuzz")
+    parser.add_argument("--corpus", type=Path, default=ROOT / "Tests/Fixtures/Fuzz")
     parser.add_argument("--report", type=Path, default=ROOT / "build/fuzz-results.json")
     parser.add_argument("--timeout", type=float, default=20)
     parser.add_argument("--memory-limit-mb", type=int, default=None,

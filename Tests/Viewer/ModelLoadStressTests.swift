@@ -4,7 +4,7 @@ import XCTest
 final class ModelLoadStressTests: XCTestCase {
     private var control: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("TestAssets/Fuzz/valid_triangle.glb")
+            .appendingPathComponent("Fixtures/Fuzz/valid_triangle.glb")
     }
 
     @MainActor
