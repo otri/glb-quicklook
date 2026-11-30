@@ -54,3 +54,10 @@
 "Loading cancelled." = "Loading cancelled.";
 "There isn’t enough available memory to load this model." = "There isn’t enough available memory to load this model.";
 "There isn’t enough available graphics memory to load this model." = "There isn’t enough available graphics memory to load this model.";
+"Invalid image URI." = "Invalid image URI.";
+"Expected a relative image file URI." = "Expected a relative image file URI.";
+"Invalid external image file." = "Invalid external image file.";
+"Expected a base64 image data URI." = "Expected a base64 image data URI.";
+"Invalid base64 image data." = "Invalid base64 image data.";
+"Empty image resource." = "Empty image resource.";
+"Missing image resource" = "Missing image resource";

@@ -54,3 +54,10 @@
 "Loading cancelled." = "読み込みをキャンセルしました。";
 "There isn’t enough available memory to load this model." = "このモデルを読み込むための空きメモリが不足しています。";
 "There isn’t enough available graphics memory to load this model." = "このモデルを読み込むための空きグラフィックスメモリが不足しています。";
+"Invalid image URI." = "画像の URI が無効です。";
+"Expected a relative image file URI." = "画像ファイルの URI は相対パスで指定してください。";
+"Invalid external image file." = "外部画像ファイルが無効です。";
+"Expected a base64 image data URI." = "画像のデータ URI は Base64 形式で指定してください。";
+"Invalid base64 image data." = "画像の Base64 データが無効です。";
+"Empty image resource." = "画像データが空です。";
+"Missing image resource" = "画像データが見つかりません";
