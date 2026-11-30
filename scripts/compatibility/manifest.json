@@ -24,15 +24,13 @@
       "name": "MultiUVTest",
       "path": "Models/MultiUVTest/glTF-Binary/MultiUVTest.glb",
       "size": 43004,
-      "sha256": "f5352cced402b595ab7f1e4971852fbf33cef8d22351e45caafb072e31d5008a",
-      "expectedError": "Emissive materials are not supported."
+      "sha256": "f5352cced402b595ab7f1e4971852fbf33cef8d22351e45caafb072e31d5008a"
     },
     {
       "name": "TextureTransformMultiTest",
       "path": "Models/TextureTransformMultiTest/glTF-Binary/TextureTransformMultiTest.glb",
       "size": 388264,
-      "sha256": "569aedb53822d5721e7e06af5983348683d4b2ffb1d469338ad4f02bf6a74911",
-      "expectedError": "Emissive materials are not supported."
+      "sha256": "569aedb53822d5721e7e06af5983348683d4b2ffb1d469338ad4f02bf6a74911"
     },
     {
       "name": "BoxAnimated",
@@ -44,8 +42,7 @@
       "name": "UnlitTest",
       "path": "Models/UnlitTest/glTF-Binary/UnlitTest.glb",
       "size": 3992,
-      "sha256": "e07b68c6fd9fbf73d372c610a681b89d6b013bdd1a506e46a411df82210a2481",
-      "expectedError": "Unsupported required glTF extension: KHR_materials_unlit."
+      "sha256": "e07b68c6fd9fbf73d372c610a681b89d6b013bdd1a506e46a411df82210a2481"
     },
     {
       "name": "ChairDamaskPurplegold",
