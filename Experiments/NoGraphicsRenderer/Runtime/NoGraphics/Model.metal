@@ -13,9 +13,10 @@ struct Material {
     float alphaCutoff;
     uint clampMask, separateOcclusionSlot;
 };
-struct ExtraUV { float2 metallicRoughness, normal, occlusion; };
+struct ExtraUV { float2 metallicRoughness, normalUV, occlusion; };
 struct Draw { Material mat; device const uchar *vertices, *normals, *uv; uint stride; float4 scale, translation; float4x4 worldFromClip; float4 background; float2 viewport; device const ExtraUV *extraUV; };
-struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; float4 solidColor; float2 mrUV, normalUV, occlusionUV; };
+struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; float4 solidColor; };
+struct MultiUVRaster { Raster base; ExtraUV uv; };
 
 float3 spinY(float3 p, float angle) {
     float c = cos(angle), s = sin(angle);
@@ -29,7 +30,7 @@ Raster meshVertex(uint id, constant Draw &draw) {
         float3 n = *reinterpret_cast<device const packed_float3 *>(draw.normals + offset);
         float2 uv = *reinterpret_cast<device const packed_float2 *>(draw.uv + offset);
         p = p * draw.scale.xyz + draw.translation.xyz;
-        return {draw.mat.clipFromWorld * float4(p, 1), p, normalize(n / draw.scale.xyz), uv, 1, uv, uv, uv};
+        return {draw.mat.clipFromWorld * float4(p, 1), p, normalize(n / draw.scale.xyz), uv, 1};
     }
     Vertex v = reinterpret_cast<device const Vertex *>(draw.vertices)[id];
     float3 p = v.position.xyz, n = v.normal.xyz;
@@ -37,13 +38,15 @@ Raster meshVertex(uint id, constant Draw &draw) {
         p = spinY(p - draw.mat.spin.xyz, draw.mat.spin.w) + draw.mat.spin.xyz;
         n = spinY(n, draw.mat.spin.w);
     }
-    ExtraUV extra = draw.extraUV ? draw.extraUV[id] : ExtraUV{v.uv, v.uv, v.uv};
-    return {draw.mat.clipFromWorld * float4(p, 1), p, n, v.uv, float4(v.solidColor),
-            extra.metallicRoughness, extra.normal, extra.occlusion};
+    return {draw.mat.clipFromWorld * float4(p, 1), p, n, v.uv, float4(v.solidColor)};
 }
 
 vertex Raster modelVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)]]) {
     return meshVertex(id, draw);
+}
+
+vertex MultiUVRaster multiUVVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)]]) {
+    return {meshVertex(id, draw), draw.extraUV[id]};
 }
 
 template<s_address S, t_address T>
@@ -153,22 +156,21 @@ fragment void coverageDepth(Raster in [[stage_in]], constant Draw &draw [[buffer
     if (alpha < cutoff) discard_fragment();
 }
 
-fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buffer(0)]],
-                              constant ulong &pool [[buffer(1)]]) {
+float4 shadeModel(Raster in, ExtraUV uv, constant Draw &draw, ulong pool) {
     constant Material &m = draw.mat;
     float4 color = surfaceColor(in, m, pool);
     if (m.alphaMode == 1 && color.a < m.alphaCutoff) discard_fragment();
     float alpha = m.alphaMode == 2 ? color.a : 1;
     float3 base = color.rgb;
     float3 orm = 1;
-    if (m.slots.y != UINT_MAX) orm = sampleMap(pool, m.slots.y, in.mrUV, m, 1).rgb;
+    if (m.slots.y != UINT_MAX) orm = sampleMap(pool, m.slots.y, uv.metallicRoughness, m, 1).rgb;
     float2 rm = saturate(m.solid ? in.uv : orm.gb * m.factors.xy);
     float3 mapped = float3(0, 0, 1);
-    if (m.slots.z != UINT_MAX) mapped = sampleMap(pool, m.slots.z, in.normalUV, m, 2).xyz * 2 - 1;
+    if (m.slots.z != UINT_MAX) mapped = sampleMap(pool, m.slots.z, uv.normalUV, m, 2).xyz * 2 - 1;
     mapped.xy *= m.factors.z;
     float3 n = dot(in.normal, in.normal) > 1e-12 ? normalize(in.normal) : normalize(cross(dfdy(in.world), dfdx(in.world)));
     float3 dx = dfdx(in.world), dy = dfdy(in.world);
-    float2 ux = dfdx(in.normalUV), uy = dfdy(in.normalUV);
+    float2 ux = dfdx(uv.normalUV), uy = dfdy(uv.normalUV);
     float det = ux.x * uy.y - ux.y * uy.x;
     float3 tangent = (dx * uy.y - dy * ux.y) * sign(det);
     tangent -= n * dot(n, tangent);
@@ -182,7 +184,7 @@ fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buff
     if (m.slots.w == 2) return float4(0, rm, 1);
     if (m.slots.w == 3) return float4(n * 0.5f + 0.5f, 1);
     float3 v = normalize(m.eye.xyz - in.world);
-    float occlusion = m.separateOcclusionSlot ? sampleMap(pool, m.separateOcclusionSlot - 1, in.occlusionUV, m, 3).r : orm.r;
+    float occlusion = m.separateOcclusionSlot ? sampleMap(pool, m.separateOcclusionSlot - 1, uv.occlusion, m, 3).r : orm.r;
     float ao = mix(1.0f, occlusion, m.occlusionStrength);
     if (m.effects & 1) ao *= ambientOcclusion(in, n, pool, draw);
     float key = m.keyLight.w;
@@ -190,6 +192,16 @@ fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buff
     return float4(key * illuminate(n, v, m.keyLight.xyz, base, rm.x, rm.y)
                 + mix(1.0f, ao, 0.65f) * m.fillLight.w * illuminate(n, v, m.fillLight.xyz, base, rm.x, rm.y)
                 + 0.055f * ao * base * (1-rm.y), alpha);
+}
+
+fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buffer(0)]],
+                              constant ulong &pool [[buffer(1)]]) {
+    return shadeModel(in, {in.uv, in.uv, in.uv}, draw, pool);
+}
+
+fragment float4 multiUVFragment(MultiUVRaster in [[stage_in]], constant Draw &draw [[buffer(0)]],
+                                constant ulong &pool [[buffer(1)]]) {
+    return shadeModel(in.base, in.uv, draw, pool);
 }
 
 struct ScreenVertex { float4 position [[position]]; float2 uv; };

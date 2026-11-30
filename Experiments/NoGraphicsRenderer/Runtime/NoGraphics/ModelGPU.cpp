@@ -116,7 +116,7 @@ struct ModelGPU {
     std::array<Image, ModelMaxImages> images;
     std::vector<ModelPart> parts;
     gpu::GpuHeap partRoots{};
-    gpu::PSO *blend{};
+    gpu::PSO *blend{}, *multiUV{}, *multiUVBlend{};
     simd_float4 lastSortEye{};
     static constexpr size_t rootStride = (sizeof(Draw) + 255) & ~size_t(255);
 
@@ -126,6 +126,8 @@ struct ModelGPU {
         gpu::destroy_timeline_semaphore(timeline);
         gpu::destroy_pso(pipeline);
         gpu::destroy_pso(blend);
+        gpu::destroy_pso(multiUV);
+        gpu::destroy_pso(multiUVBlend);
         gpu::destroy_gpu_heap(partRoots);
         gpu::destroy_pso(shadow);
         gpu::destroy_pso(cameraDepth);
@@ -157,6 +159,17 @@ struct ModelGPU {
     }
 };
 
+static gpu::PSO *createMaterialPipeline(ModelGPU *g, bool multiUV, bool blend) {
+    const gpu::ByteSpan library{model_shader, model_shader_len};
+    const auto format = g->presents ? gpu::Format::bgra8_srgb : gpu::Format::rgba8_srgb;
+    const gpu::ColorTargetDesc color{.format = format, .blend = {.enabled = blend,
+        .color = {gpu::BlendFactor::source_alpha, gpu::BlendFactor::one_minus_source_alpha},
+        .alpha = {gpu::BlendFactor::one, gpu::BlendFactor::one_minus_source_alpha}}};
+    return gpu::create_graphics_pso(g->device, {.vertex = {library, multiUV ? "multiUVVertex" : "modelVertex"},
+        .fragment = {library, multiUV ? "multiUVFragment" : "modelFragment"},
+        .color_targets = {color}, .depth_format = gpu::Format::d32_float});
+}
+
 static ModelGPU *createModel(uint32_t width, uint32_t height, bool interactive) {
     auto g = std::make_unique<ModelGPU>();
     g->presents = interactive;
@@ -179,10 +192,7 @@ static ModelGPU *createModel(uint32_t width, uint32_t height, bool interactive) 
     g->pool = gpu::create_command_pool(g->device);
     g->timeline = gpu::create_timeline_semaphore(g->device);
     g->root = gpu::create_gpu_heap(g->device, sizeof(Draw));
-    const gpu::ByteSpan library{model_shader, model_shader_len};
-    const gpu::ColorTargetDesc color{.format = colorFormat};
-    g->pipeline = gpu::create_graphics_pso(g->device, {.vertex = {library, "modelVertex"},
-        .fragment = {library, "modelFragment"}, .color_targets = {color}, .depth_format = depthFormat});
+    g->pipeline = createMaterialPipeline(g.get(), false, false);
     if ((!interactive && (!g->colorView || !g->depthView)) || !g->descriptors || !g->pool ||
         !g->timeline || !g->root.range.cpu || !g->pipeline) return nullptr;
     return g.release();
@@ -724,20 +734,21 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
         offset += n * stride;
     }
     g->lastSortEye = material->eye;
+    const bool multiUV = g->draw.extraUV != nullptr;
+    auto &opaquePipeline = multiUV ? g->multiUV : g->pipeline;
+    auto &blendPipeline = multiUV ? g->multiUVBlend : g->blend;
+    if (!opaquePipeline) {
+        opaquePipeline = createMaterialPipeline(g, multiUV, false);
+        if (!opaquePipeline) return false;
+    }
     if (needsBlend) {
         std::stable_sort(ranges.begin(), ranges.end(), [](auto &a, auto &b) {
             if ((a.alpha == 2) != (b.alpha == 2)) return a.alpha != 2;
             return a.alpha == 2 && a.depth > b.depth;
         });
-        if (!g->blend) {
-            const gpu::ByteSpan lib{model_shader, model_shader_len};
-            const auto format = g->presents ? gpu::Format::bgra8_srgb : gpu::Format::rgba8_srgb;
-            const gpu::ColorTargetDesc color{.format = format, .blend = {.enabled = true,
-                .color = {gpu::BlendFactor::source_alpha, gpu::BlendFactor::one_minus_source_alpha},
-                .alpha = {gpu::BlendFactor::one, gpu::BlendFactor::one_minus_source_alpha}}};
-            g->blend = gpu::create_graphics_pso(g->device, {.vertex = {lib, "modelVertex"},
-                .fragment = {lib, "modelFragment"}, .color_targets = {color}, .depth_format = gpu::Format::d32_float});
-            if (!g->blend) return false;
+        if (!blendPipeline) {
+            blendPipeline = createMaterialPipeline(g, multiUV, true);
+            if (!blendPipeline) return false;
         }
     }
     gpu::reset_command_pool(g->pool);
@@ -816,7 +827,7 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
         gpu::draw(cmd, g->root.range.gpu, 3);
     }
     for (const auto &r : ranges) {
-        gpu::bind_pso(cmd, r.alpha == 2 ? g->blend : g->pipeline);
+        gpu::bind_pso(cmd, r.alpha == 2 ? blendPipeline : opaquePipeline);
         gpu::set_depth_stencil(cmd, {.depth_test = true, .depth_write = r.alpha != 2});
         gpu::draw_indexed(cmd, r.root, r.indices, g->indexType, r.count);
     }
