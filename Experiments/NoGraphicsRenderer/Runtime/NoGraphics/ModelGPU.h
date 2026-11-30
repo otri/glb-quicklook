@@ -23,6 +23,8 @@ typedef struct {
     simd_float4 spin; // normalized pivot xyz, rotation about Y in radians
     uint32_t alphaMode; // glTF OPAQUE, MASK, BLEND
     float alphaCutoff;
+    uint32_t clampMask; // bits 0..3 clamp S, bits 4..7 clamp T, one per map
+    uint32_t separateOcclusionSlot; // slot plus one, zero uses the packed red channel
 } ModelMaterial;
 typedef struct { ModelMaterial material; uint32_t count; } ModelPart;
 

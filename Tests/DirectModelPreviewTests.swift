@@ -1,4 +1,5 @@
 import AppKit
+import CModelGPU
 import SwiftUI
 import IOSurface
 import XCTest
@@ -6,6 +7,37 @@ import XCTest
 final class DirectModelPreviewTests: XCTestCase {
     private let assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("TestAssets")
+
+    @MainActor
+    func testAVIFBaseColorAndIndependentOcclusionSampler() async throws {
+        let url = assets.appendingPathComponent("ClampAVIFOcclusion.glb")
+        let textures = try GLBModel(url).textures(for: ModelMaterial())
+        let material = textures.bindings
+        XCTAssertEqual(textures.images.count, 2)
+        XCTAssertEqual(material.slots.x, 0)
+        XCTAssertEqual(material.slots.y, .max)
+        XCTAssertEqual(material.separateOcclusionSlot, 2)
+        XCTAssertEqual(material.occlusionStrength, 0.75)
+        XCTAssertEqual(material.clampMask, (1 << 0) | (1 << 7))
+        XCTAssertEqual(material.nearestMipMask, 1 << 3)
+
+        let preview = try await loadPreview(url) { _ in }
+        let camera = ModelTransformController()
+        let size = CGSize(width: 128, height: 128)
+        camera.fit(extents: preview.extents, in: size)
+        XCTAssertTrue(preview.draw(size: size, camera: camera, light: true))
+        let surface = try XCTUnwrap(preview.frame)
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        let pixels = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
+        let hasRed = (0..<surface.height).contains { y in
+            (0..<surface.width).contains { x in
+                let i = y * surface.bytesPerRow + 4 * x
+                return Int(pixels[i + 2]) > Int(pixels[i + 1]) + 50
+            }
+        }
+        XCTAssertTrue(hasRed, "The embedded red AVIF should color the triangle")
+    }
 
     @MainActor
     func testEmbeddedCameraDoesNotChangeModelFramingOrRenderedPixels() async throws {

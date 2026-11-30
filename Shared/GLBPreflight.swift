@@ -338,6 +338,12 @@ enum GLBPreflight {
         try budget.reserve(ram: geometry * 2 + pixels * 16 + Double(decoded), gpu: geometry + pixels * 16)
         for texture in textures {
             try reference(texture["source"], count: images.count, "textures.source")
+            if let avif = (texture["extensions"] as? [String: Any])?["EXT_texture_avif"] {
+                guard let info = avif as? [String: Any], let source = info["source"] else {
+                    throw fail("Missing AVIF image source")
+                }
+                try reference(source, count: images.count, "EXT_texture_avif.source")
+            }
             try reference(texture["sampler"], count: samplers.count, "textures.sampler")
         }
         for material in materials {

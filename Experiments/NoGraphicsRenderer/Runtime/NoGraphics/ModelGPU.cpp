@@ -19,7 +19,7 @@ namespace gpu {
 GpuHeap map_file(Device *, const char *, size_t);
 GpuHeap import_mapping(Device *, void *, size_t);
 void release_mapping(GpuHeap);
-Texture *load_raster(Device *, const uint8_t *, size_t, bool);
+Texture *load_raster(TextureDescriptorHeap *, uint32, const uint8_t *, size_t, bool);
 void release_raster(Texture *);
 RenderView *surface_view(Device *, void *, uint32x2 *);
 void release_surface_view(Device *, RenderView *);
@@ -617,10 +617,10 @@ bool model_image_batch(ModelGPU *g, const ModelTextureSource *sources, uint32_t 
     for (uint32_t i = 0; i < count; ++i) {
         if (sources[i].raster) {
             auto &image = g->images[i];
-            image.texture = gpu::load_raster(g->device, sources[i].bytes, sources[i].length, sources[i].srgb);
+            image.texture = gpu::load_raster(g->descriptors, i < 3 ? i : i + 3,
+                                             sources[i].bytes, sources[i].length, sources[i].srgb);
             if (!image.texture) return false;
             image.raster = image.uploaded = true;
-            gpu::write_texture_descriptor(g->descriptors, i < 3 ? i : i + 3, image.texture, gpu::TextureDescriptorType::sampled);
             continue;
         }
         auto &p = work.prepared[i];

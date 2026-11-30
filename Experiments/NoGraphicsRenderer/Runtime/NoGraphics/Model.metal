@@ -11,6 +11,7 @@ struct Material {
     float4 spin;
     uint alphaMode;
     float alphaCutoff;
+    uint clampMask, separateOcclusionSlot;
 };
 struct Draw { Material mat; device const uchar *vertices, *normals, *uv; uint stride; float4 scale, translation; float4x4 worldFromClip; float4 background; float2 viewport; };
 struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; float4 solidColor; };
@@ -42,12 +43,25 @@ vertex Raster modelVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)
     return meshVertex(id, draw);
 }
 
-float4 sampleMap(ulong base, uint slot, float2 uv, bool nearestMip) {
+template<s_address S, t_address T>
+float4 sampleLinear(texture2d<float> map, float2 uv, bool nearestMip) {
+    constexpr sampler linear(S, T, filter::linear, mip_filter::linear);
+    constexpr sampler nearest(S, T, filter::linear, mip_filter::nearest);
+    return nearestMip ? map.sample(nearest, uv) : map.sample(linear, uv);
+}
+
+float4 sampleMap(ulong base, uint slot, float2 uv, constant Material &m, uint role) {
     ulong id = base + slot + (slot >= 3 ? 3 : 0);
     auto map = *reinterpret_cast<thread texture2d<float>*>(&id);
-    constexpr sampler s(address::repeat, filter::linear, mip_filter::linear);
-    constexpr sampler nearest(address::repeat, filter::linear, mip_filter::nearest);
-    return nearestMip ? map.sample(nearest, uv) : map.sample(s, uv);
+    uint bit = 1u << role;
+    bool nearest = m.nearestMipMask & bit;
+    bool clampT = m.clampMask & (bit << 4);
+    if (m.clampMask & bit) {
+        return clampT ? sampleLinear<s_address::clamp_to_edge, t_address::clamp_to_edge>(map, uv, nearest)
+                      : sampleLinear<s_address::clamp_to_edge, t_address::repeat>(map, uv, nearest);
+    }
+    return clampT ? sampleLinear<s_address::repeat, t_address::clamp_to_edge>(map, uv, nearest)
+                  : sampleLinear<s_address::repeat, t_address::repeat>(map, uv, nearest);
 }
 
 #include "../Shaders/StudioLighting.metalh"
@@ -124,7 +138,7 @@ float ambientOcclusion(Raster in, float3 n, ulong pool, constant Draw &d) {
 
 float4 surfaceColor(Raster in, constant Material &m, ulong pool) {
     float4 color = m.solid ? in.solidColor : m.baseColor;
-    if (m.slots.x != UINT_MAX) color *= sampleMap(pool, m.slots.x, in.uv, m.nearestMipMask & 1);
+    if (m.slots.x != UINT_MAX) color *= sampleMap(pool, m.slots.x, in.uv, m, 0);
     return color;
 }
 
@@ -144,10 +158,10 @@ fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buff
     float alpha = m.alphaMode == 2 ? color.a : 1;
     float3 base = color.rgb;
     float3 orm = 1;
-    if (m.slots.y != UINT_MAX) orm = sampleMap(pool, m.slots.y, in.uv, m.nearestMipMask & 2).rgb;
+    if (m.slots.y != UINT_MAX) orm = sampleMap(pool, m.slots.y, in.uv, m, 1).rgb;
     float2 rm = saturate(m.solid ? in.uv : orm.gb * m.factors.xy);
     float3 mapped = float3(0, 0, 1);
-    if (m.slots.z != UINT_MAX) mapped = sampleMap(pool, m.slots.z, in.uv, m.nearestMipMask & 4).xyz * 2 - 1;
+    if (m.slots.z != UINT_MAX) mapped = sampleMap(pool, m.slots.z, in.uv, m, 2).xyz * 2 - 1;
     mapped.xy *= m.factors.z;
     float3 n = dot(in.normal, in.normal) > 1e-12 ? normalize(in.normal) : normalize(cross(dfdy(in.world), dfdx(in.world)));
     float3 dx = dfdx(in.world), dy = dfdy(in.world);
@@ -165,7 +179,8 @@ fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buff
     if (m.slots.w == 2) return float4(0, rm, 1);
     if (m.slots.w == 3) return float4(n * 0.5f + 0.5f, 1);
     float3 v = normalize(m.eye.xyz - in.world);
-    float ao = mix(1.0f, orm.r, m.occlusionStrength);
+    float occlusion = m.separateOcclusionSlot ? sampleMap(pool, m.separateOcclusionSlot - 1, in.uv, m, 3).r : orm.r;
+    float ao = mix(1.0f, occlusion, m.occlusionStrength);
     if (m.effects & 1) ao *= ambientOcclusion(in, n, pool, draw);
     float key = m.keyLight.w;
     if (m.effects & 2) key *= 1 - 0.35f * shadowAmount(in.world, n, pool, draw, false);

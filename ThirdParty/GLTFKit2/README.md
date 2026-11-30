@@ -16,6 +16,9 @@ Original source paths and SHA-256 before local modifications:
 
 Local changes:
 
+- The Makefile applies `avif-source.patch` to the pinned reader so embedded
+  `EXT_texture_avif` sources reach the viewer’s ImageIO texture decoder.
+
 - Import the framework's public types; rename the loader to avoid calling the
   binary's original converter.
 - Validate GLB container, resource ranges, references, finite accessor data, and

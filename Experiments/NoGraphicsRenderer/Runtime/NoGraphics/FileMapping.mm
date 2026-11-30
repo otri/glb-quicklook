@@ -9,8 +9,9 @@
 #include <unistd.h>
 
 namespace gpu {
-// Embedded WebP, JPEG and PNG use ImageIO and a mipmapped Metal texture.
-Texture *load_raster(Device *device, const uint8_t *bytes, size_t length, bool srgb) {
+// Decode embedded raster images into mipmapped textures and bind their sampling views.
+Texture *load_raster(TextureDescriptorHeap *heap, uint32 index, const uint8_t *bytes, size_t length, bool srgb) {
+    auto device = heap->device;
     @autoreleasepool {
         auto data = [NSData dataWithBytesNoCopy:const_cast<uint8_t *>(bytes) length:length freeWhenDone:NO];
         auto source = CGImageSourceCreateWithData((CFDataRef)data, nullptr);
@@ -27,12 +28,32 @@ Texture *load_raster(Device *device, const uint8_t *bytes, size_t length, bool s
         if (!texture) return nullptr;
         Format format;
         switch (texture.pixelFormat) {
+            case MTLPixelFormatR8Unorm: format = Format::r8_unorm; break;
+            case MTLPixelFormatR8Unorm_sRGB: format = Format::r8_srgb; break;
+            case MTLPixelFormatRG8Unorm: format = Format::rg8_unorm; break;
+            case MTLPixelFormatRG8Unorm_sRGB: format = Format::rg8_srgb; break;
             case MTLPixelFormatRGBA8Unorm: format = Format::rgba8_unorm; break;
             case MTLPixelFormatRGBA8Unorm_sRGB: format = Format::rgba8_srgb; break;
             case MTLPixelFormatBGRA8Unorm: format = Format::bgra8_unorm; break;
             case MTLPixelFormatBGRA8Unorm_sRGB: format = Format::bgra8_srgb; break;
             default: [texture release]; return nullptr;
         }
+        auto view = [MTLTextureViewDescriptor new];
+        view.pixelFormat = texture.pixelFormat;
+        view.textureType = texture.textureType;
+        view.levelRange = NSMakeRange(0, texture.mipmapLevelCount);
+        view.sliceRange = NSMakeRange(0, 1);
+        // ImageIO grayscale samples supply every color channel. In particular,
+        // glTF reads roughness from green even when the source JPEG is grayscale.
+        if (format == Format::r8_unorm || format == Format::r8_srgb ||
+            format == Format::rg8_unorm || format == Format::rg8_srgb) {
+            bool hasAlpha = format == Format::rg8_unorm || format == Format::rg8_srgb;
+            view.swizzle = MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleRed,
+                MTLTextureSwizzleRed, hasAlpha ? MTLTextureSwizzleGreen : MTLTextureSwizzleOne);
+        }
+        auto resource = [heap->pool setTextureView:texture descriptor:view atIndex:index];
+        [view release];
+        if (!resource._impl) { [texture release]; return nullptr; }
         add_resident(device, texture);
         return new Texture{.device = device, .texture = texture, .desc = {
             .extent = {uint32(texture.width), uint32(texture.height), 1},

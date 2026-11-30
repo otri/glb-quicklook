@@ -1,0 +1,26 @@
+--- a/GLTFKit2/GLTFKit2/impl/GLTFAssetReader.m
++++ b/GLTFKit2/GLTFKit2/impl/GLTFAssetReader.m
+@@ -747,6 +747,15 @@
+         texture.name = t->name ? GLTFUnescapeJSONString(t->name)
+                                : [self.nameGenerator nextUniqueNameWithPrefix:@"Texture"];
+         texture.extensions = GLTFConvertExtensions(t->extensions, t->extensions_count, nil);
++        // cgltf preserves EXT_texture_avif as a generic extension. Expose its
++        // image to the same ImageIO raster path used for core texture sources.
++        id avif = texture.extensions[@"EXT_texture_avif"];
++        if ([avif isKindOfClass:NSDictionary.class]) {
++            id index = avif[@"source"];
++            if ([index isKindOfClass:NSNumber.class] && [index unsignedIntegerValue] < self.asset.images.count) {
++                texture.source = self.asset.images[[index unsignedIntegerValue]];
++            }
++        }
+         texture.extras = GLTFObjectFromExtras(gltf->json, t->extras, nil);
+         [textures addObject:texture];
+     }
+@@ -1311,6 +1320,7 @@
+         GLTFExtensionEXTMeshoptCompression,
+         @"EXT_mesh_gpu_instancing",
+         @"EXT_texture_webp",
++        @"EXT_texture_avif",
+         @"KHR_emissive_strength",
+         @"KHR_lights_punctual",
+         @"KHR_materials_anisotropy",

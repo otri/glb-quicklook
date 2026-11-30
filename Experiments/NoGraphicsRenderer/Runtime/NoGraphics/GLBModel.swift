@@ -11,7 +11,7 @@ struct GLBModelError: LocalizedError {
 // Check features before native parsing in both the viewer and the corpus verifier.
 func checkMaterialSupport(_ doc: [String: Any]) throws {
     typealias Object = [String: Any]
-    let supported = Set(["KHR_texture_basisu", "KHR_mesh_quantization", "EXT_meshopt_compression", "EXT_texture_webp"])
+    let supported = Set(["KHR_texture_basisu", "KHR_mesh_quantization", "EXT_meshopt_compression", "EXT_texture_webp", "EXT_texture_avif"])
     let used = (doc["extensionsUsed"] as? [String] ?? []) + (doc["extensionsRequired"] as? [String] ?? [])
     guard Set(used).isSubset(of: supported), doc["animations"] == nil, doc["skins"] == nil else {
         throw GLBModelError("This Metal viewer supports static meshes with core or BasisU materials.")
@@ -73,7 +73,7 @@ public final class GLBModel {
     private let parts: [MeshPart]
     private static func maps(_ material: GLTFMaterial?) -> [GLTFTextureParams?] {
         let pbr = material?.metallicRoughness
-        return [pbr?.baseColorTexture, pbr?.metallicRoughnessTexture, material?.normalTexture]
+        return [pbr?.baseColorTexture, pbr?.metallicRoughnessTexture, material?.normalTexture, material?.occlusionTexture]
     }
 
     public convenience init(_ url: URL, preflightComplete: () -> Void = {}) throws {
@@ -86,16 +86,7 @@ public final class GLBModel {
     init(validatedURL url: URL, budget: ModelLoadBudget) throws {
         self.budget = budget
         try Task.checkCancellation()
-        let parts = try sceneParts(GLTFAsset(url: url))
-        self.parts = parts
-        for part in parts {
-            if let ao = part.primitive.material?.occlusionTexture {
-                guard let packed = part.primitive.material?.metallicRoughness?.metallicRoughnessTexture,
-                      ao.texture === packed.texture, ao.texCoord == packed.texCoord, ao.transform == nil else {
-                    throw GLBModelError("The occlusion map must share the metallic-roughness texture and UV set.")
-                }
-            }
-        }
+        parts = try sceneParts(GLTFAsset(url: url))
     }
 
     public func uploadGeometry(to gpu: OpaquePointer, rotatingNode: String? = nil,
@@ -192,6 +183,9 @@ public final class GLBModel {
             bindings.occlusionStrength = m?.occlusionTexture?.scale ?? 0
             bindings.alphaMode = UInt32(m?.alphaMode.rawValue ?? 0)
             bindings.alphaCutoff = m?.alphaCutoff ?? 0.5
+            bindings.separateOcclusionSlot = 0
+            bindings.clampMask = 0
+            bindings.nearestMipMask = 0
             bindings.solid = 1
             for (role, info) in Self.maps(m).enumerated() {
                 guard let info else { continue }
@@ -202,9 +196,11 @@ public final class GLBModel {
                       view.offset >= 0, view.offset <= bytes.count, view.length > 0, view.length <= bytes.count - view.offset
                 else { throw GLBModelError("Expected an embedded image on TEXCOORD_0.") }
                 if let sampler = info.texture.sampler {
-                    guard sampler.wrapS == .repeat, sampler.wrapT == .repeat,
+                    guard [.repeat, .clampToEdge].contains(sampler.wrapS), [.repeat, .clampToEdge].contains(sampler.wrapT),
                           [0, 9729].contains(sampler.magFilter.rawValue), [0, 9985, 9987].contains(sampler.minMipFilter.rawValue)
                     else { throw GLBModelError("Unsupported texture sampler.") }
+                    if sampler.wrapS == .clampToEdge { bindings.clampMask |= 1 << role }
+                    if sampler.wrapT == .clampToEdge { bindings.clampMask |= 1 << (role + 4) }
                     if sampler.minMipFilter.rawValue == 9985 { bindings.nearestMipMask |= 1 << role }
                 }
                 let key = ImageKey(id: ObjectIdentifier(image), srgb: role == 0)
@@ -218,7 +214,12 @@ public final class GLBModel {
                                                    srgb: key.srgb, raster: basis == nil))
                 }
                 bindings.solid = 0
-                bindings.slots[role] = slot
+                if role < 3 {
+                    bindings.slots[role] = slot
+                } else if info.texture !== pbr?.metallicRoughnessTexture?.texture {
+                    // Zero reuses the packed red channel. Separate maps may occupy slot zero.
+                    bindings.separateOcclusionSlot = slot + 1
+                }
                 if role == 0 && bindings.alphaMode != 0 { alphaSlots.insert(slot) }
             }
             draws.append(ModelPart(material: bindings, count: count))

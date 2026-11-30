@@ -10,7 +10,9 @@ GLTFKIT2_SOURCE := $(GLTFKIT2_BUILD)/source
 
 .PHONY: gen build install test ql reset fixtures fuzz-fixtures fuzz-fixtures-check fuzz-test vendor release release-check
 
-$(GLTFKIT2_BUILD)/.built: Makefile
+GLTFKIT2_AVIF_PATCH := $(CURDIR)/ThirdParty/GLTFKit2/avif-source.patch
+
+$(GLTFKIT2_BUILD)/.built: Makefile $(GLTFKIT2_AVIF_PATCH)
 	git init --quiet "$(GLTFKIT2_SOURCE)"
 	@if git -C "$(GLTFKIT2_LOCAL)" cat-file -e "$(GLTFKIT2_REVISION)^{commit}" 2>/dev/null; then \
 		git -C "$(GLTFKIT2_SOURCE)" fetch --depth=1 "$(abspath $(GLTFKIT2_LOCAL))" "$(GLTFKIT2_REVISION)"; \
@@ -18,6 +20,8 @@ $(GLTFKIT2_BUILD)/.built: Makefile
 		git -C "$(GLTFKIT2_SOURCE)" fetch --depth=1 "$(GLTFKIT2_REPOSITORY)" "$(GLTFKIT2_REVISION)"; \
 	fi
 	git -C "$(GLTFKIT2_SOURCE)" checkout --quiet --detach "$(GLTFKIT2_REVISION)"
+	git -C "$(GLTFKIT2_SOURCE)" restore --source=HEAD -- GLTFKit2/GLTFKit2/impl/GLTFAssetReader.m
+	git -C "$(GLTFKIT2_SOURCE)" apply "$(GLTFKIT2_AVIF_PATCH)"
 	xcodebuild -project "$(GLTFKIT2_SOURCE)/GLTFKit2/GLTFKit2.xcodeproj" -scheme GLTFKit2 \
 		-configuration Release -destination 'generic/platform=macOS' -derivedDataPath "$(GLTFKIT2_BUILD)/derived" \
 		MACOSX_DEPLOYMENT_TARGET=15.0 ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO BUILD_LIBRARY_FOR_DISTRIBUTION=YES EXCLUDED_SOURCE_FILE_NAMES="GLTFRealityKit.swift GLTFAnimationHelpers.swift" build
