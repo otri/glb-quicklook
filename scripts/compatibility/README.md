@@ -17,6 +17,12 @@ See each model's `Models/<name>/README.md` at the pinned [upstream revision](htt
 
 This compact suite does not cover skinning, morph animation, compressed geometry or textures, or the full range of material extensions. Downloading or parsing a sample does not establish visual or animation compatibility; compare rendered results with upstream references.
 
-The local `glb-model-frame verify-models` harness produced nonempty frames for all eight samples, including the emissive and unlit cases. This confirms frame production, not visual correctness or support for optional material extensions. Upstream TextureTransformTest has no original binary GLB at this revision.
+All eight samples produce visible pixels in the offscreen Metal harness. Upstream TextureTransformTest has no original binary GLB at this revision.
 
-For visual checks against the upstream references, MultiUVTest uses UV0 for the underlying color and UV1 for the emissive logo. TextureTransformMultiTest compares UV0 and UV1 transformed checkmarks with a reference column; inspect its emission and unlit rows independently. UnlitTest should show uniform orange and blue surfaces without lighting variation. Optional clearcoat rows in TextureTransformMultiTest may remain dark when clearcoat is unsupported; a nonempty rendered frame alone does not establish these visual results.
+Visual checks on the three material samples confirmed:
+
+- MultiUVTest shows the green emissive logo over the underlying cube colors.
+- TextureTransformMultiTest shows complete checkmarks in both transformed UV columns and the reference column for base color, emission, and unlit. The optional clearcoat rows remain dark.
+- UnlitTest shows flat orange and blue surfaces under the viewer's studio lights.
+
+The Release pixel test also checks emissive intensity, sRGB texture sampling, vertex color, alpha masking, alpha blending, and unlit output under two light intensities.
