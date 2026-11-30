@@ -12,7 +12,7 @@ final class GroundShadowTests: XCTestCase {
         let vertices = [SIMD2<Float>(-0.25, -0.25), [0.25, -0.25], [0.25, 0.25], [-0.25, 0.25]].map {
             ModelVertex(position: [$0.x, 0, $0.y, 1], normal: [0,1,0,0], uv: [1,0], solidColor: .one)
         }
-        XCTAssertTrue(model_geometry(gpu, vertices, 4, [0,1,2,0,2,3], 6))
+        XCTAssertTrue(model_geometry(gpu, vertices, 4, [0,2,1,0,3,2], 6))
         let light = simd_normalize(SIMD3<Float>(-0.5, 0.85, 1))
         let receiver = -light / light.y
         let eye = receiver + SIMD3<Float>(0, 3, 0)

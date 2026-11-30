@@ -11,6 +11,7 @@ final class VertexColorTextureTests: XCTestCase {
         defer { model_destroy(gpu) }
         var mat = try GLBModel(url).prepare(on: gpu, material: ModelMaterial())
         mat.clipFromWorld = matrix_identity_float4x4
+        mat.clipFromWorld.columns.1.y = -1
         mat.clipFromWorld.columns.3.z = 0.5
         let background: SIMD4<Float> = [0, 0, 0, 1]
 

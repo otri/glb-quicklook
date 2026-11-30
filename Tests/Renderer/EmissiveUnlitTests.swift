@@ -11,6 +11,7 @@ final class EmissiveUnlitTests: XCTestCase {
         defer { model_destroy(gpu) }
         var material = try GLBModel(url).prepare(on: gpu, material: ModelMaterial())
         material.clipFromWorld = matrix_identity_float4x4
+        material.clipFromWorld.columns.1.y = -1
         material.clipFromWorld.columns.3.z = 0.5
         material.eye = [0, 0, 2, 1]
         material.keyLight = [0, 0, 1, 0]
