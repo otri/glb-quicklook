@@ -49,7 +49,7 @@ private struct TextureCoordinates: Hashable {
 
     init(_ info: GLTFTextureParams) {
         let t = info.transform
-        set = t?.hasTexCoord == true ? Int(t!.texCoord) : info.texCoord
+        set = t.flatMap { $0.hasTexCoord ? Int($0.texCoord) : nil } ?? info.texCoord
         offset = t?.offset ?? .zero
         scale = t?.scale ?? .one
         rotation = t?.rotation ?? 0
@@ -98,7 +98,8 @@ public final class GLBModel {
         for part in parts {
             let prim = part.primitive
             let mappings = Self.maps(prim.material).map { $0.map(TextureCoordinates.init) }
-            let primary = mappings.compactMap { $0 }.first
+            let usedMappings = mappings.compactMap { $0 }
+            let primary = usedMappings.first
             let textured = primary != nil
             guard let pa = prim.attribute(forName: "POSITION")?.accessor, pa.sparse == nil,
                   let positions = packedFloat3Array(for: pa), !positions.isEmpty,
@@ -108,28 +109,51 @@ public final class GLBModel {
             guard normal == nil || (normals?.count == positions.count && normal?.sparse == nil) else {
                 throw GLBModelError("Invalid normals.")
             }
-            var sets = [Int: [SIMD2<Float>]]()
-            var resolved = [TextureCoordinates: [SIMD2<Float>]]()
-            for mapping in mappings.compactMap({ $0 }) where resolved[mapping] == nil {
-                if sets[mapping.set] == nil {
-                    guard let accessor = prim.attribute(forName: "TEXCOORD_\(mapping.set)")?.accessor,
-                          accessor.sparse == nil, accessor.count == positions.count,
-                          let coords = packedFloat2Array(for: accessor) else {
-                        throw GLBModelError("Missing or invalid TEXCOORD_\(mapping.set).")
-                    }
-                    sets[mapping.set] = coords
+            func readUVs(_ set: Int) throws -> [SIMD2<Float>] {
+                guard let accessor = prim.attribute(forName: "TEXCOORD_\(set)")?.accessor,
+                      accessor.sparse == nil, accessor.count == positions.count,
+                      let coords = packedFloat2Array(for: accessor), coords.count == positions.count else {
+                    throw GLBModelError("Missing or invalid TEXCOORD_\(set).")
                 }
-                let coords = mapping.apply(to: sets[mapping.set]!)
-                guard coords.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
-                    throw GLBModelError("Nonfinite texture coordinate.")
-                }
-                resolved[mapping] = coords
+                return coords
             }
-            let coords = primary.flatMap { resolved[$0] }
-            let secondary = mappings.dropFirst().map { $0.flatMap { resolved[$0] } ?? coords }
-            let needsExtraUV = resolved.count > 1
-            if needsExtraUV && extraUV.isEmpty {
-                extraUV = vertices.map { ModelExtraUV(repeating: $0.uv) }
+
+            let coords: [SIMD2<Float>]?
+            if let primary, usedMappings.contains(where: { $0 != primary }) {
+                var sets = [Int: [SIMD2<Float>]]()
+                var resolved = [TextureCoordinates: [SIMD2<Float>]]()
+                for mapping in usedMappings where resolved[mapping] == nil {
+                    let input = try sets[mapping.set] ?? readUVs(mapping.set)
+                    sets[mapping.set] = input
+                    let uv = mapping.apply(to: input)
+                    guard uv.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
+                        throw GLBModelError("Nonfinite texture coordinate.")
+                    }
+                    resolved[mapping] = uv
+                }
+                guard let base = resolved[primary] else { throw GLBModelError("Invalid primary UV mapping.") }
+                coords = base
+                let mr = mappings[1].flatMap { resolved[$0] } ?? base
+                let normal = mappings[2].flatMap { resolved[$0] } ?? base
+                let ao = mappings[3].flatMap { resolved[$0] } ?? base
+                if extraUV.isEmpty {
+                    extraUV = vertices.map { ModelExtraUV(repeating: $0.uv) }
+                }
+                for i in positions.indices {
+                    if i.isMultiple(of: 4096) { try Task.checkCancellation() }
+                    extraUV.append(ModelExtraUV(metallicRoughness: mr[i], normal: normal[i], occlusion: ao[i]))
+                }
+            } else {
+                // A shared mapping stays in the original vertex layout. Its coordinates
+                // are checked below alongside positions and normals in the vertex pass.
+                coords = try primary.map { try $0.apply(to: readUVs($0.set)) }
+                if !extraUV.isEmpty {
+                    if let coords {
+                        extraUV.append(contentsOf: coords.lazy.map(ModelExtraUV.init(repeating:)))
+                    } else {
+                        extraUV.append(contentsOf: repeatElement(ModelExtraUV(repeating: .zero), count: positions.count))
+                    }
+                }
             }
             var colors: [SIMD4<Float>]?
             if let accessor = prim.attribute(forName: "COLOR_0")?.accessor {
@@ -163,6 +187,9 @@ public final class GLBModel {
             let matrix = part.world.inverse.transpose
             let material = prim.material?.metallicRoughness
             let factor = textured ? SIMD4<Float>.one : (material?.baseColorFactor ?? .one)
+            let constantColor = SIMD4<Float16>(factor)
+            guard constantColor.x.isFinite, constantColor.y.isFinite,
+                  constantColor.z.isFinite, constantColor.w.isFinite else { throw GLBModelError("Invalid material color.") }
             let surface = SIMD2<Float>(material?.roughnessFactor ?? 1, material?.metallicFactor ?? 1)
             let rotates: Float = rotatingNode != nil && part.nodeName == rotatingNode ? 1 : 0
             for i in positions.indices {
@@ -170,22 +197,19 @@ public final class GLBModel {
                 let p = part.world * SIMD4(positions[i], 1)
                 let n = normals.map { (matrix * SIMD4($0[i], 0)).xyz } ?? .zero
                 let uv = coords?[i] ?? surface
-                let color = (colors?[i] ?? .one) * factor
-                guard color.x.isFinite, color.y.isFinite, color.z.isFinite, color.w.isFinite else {
-                    throw GLBModelError("Nonfinite vertex color.")
-                }
-                if needsExtraUV {
-                    extraUV.append(ModelExtraUV(metallicRoughness: secondary[0]![i], normal: secondary[1]![i],
-                                                occlusion: secondary[2]![i]))
-                } else if !extraUV.isEmpty {
-                    extraUV.append(ModelExtraUV(repeating: uv))
+                var color = constantColor
+                if let colors {
+                    color = SIMD4<Float16>(colors[i] * factor)
+                    guard color.x.isFinite, color.y.isFinite, color.z.isFinite, color.w.isFinite else {
+                        throw GLBModelError("Invalid vertex color.")
+                    }
                 }
                 guard p.x.isFinite, p.y.isFinite, p.z.isFinite, n.x.isFinite, n.y.isFinite,
                       n.z.isFinite, uv.x.isFinite, uv.y.isFinite else { throw GLBModelError("Nonfinite vertex.") }
                 low = simd_min(low, p.xyz)
                 high = simd_max(high, p.xyz)
                 vertices.append(ModelVertex(position: p, normal: .init(simd_length_squared(n) > 0 ? simd_normalize(n) : .zero, rotates),
-                                            uv: uv, solidColor: SIMD4<Float16>(color)))
+                                            uv: uv, solidColor: color))
             }
         }
         let frame = framingTransform(center: (low + high) * 0.5, extents: high - low)
