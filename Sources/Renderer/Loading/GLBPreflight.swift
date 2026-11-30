@@ -93,6 +93,10 @@ enum GLBPreflight {
         let samplers = try objects("samplers"), materials = try objects("materials")
         try reference(document["scene"], count: scenes.count, "scene")
 
+        for key in ["extensionsUsed", "extensionsRequired"] where document[key] != nil {
+            guard document[key] is [String] else { throw fail("Invalid \(key)") }
+        }
+
         let meshopt = "EXT_meshopt_compression"
         let requiresMeshopt = (document["extensionsRequired"] as? [String])?.contains(meshopt) == true
         var bufferBytes: [Data?] = []
@@ -276,6 +280,12 @@ enum GLBPreflight {
             for primitive in primitives {
                 guard let attributes = primitive["attributes"] as? [String: Any] else { throw fail("Invalid mesh attributes") }
                 for value in attributes.values { try reference(value, count: accessors.count, "primitives.attributes") }
+                if let targets = primitive["targets"] {
+                    guard let targets = targets as? [[String: Any]] else { throw fail("Invalid morph targets") }
+                    for target in targets {
+                        for value in target.values { try reference(value, count: accessors.count, "primitives.targets") }
+                    }
+                }
                 try reference(primitive["indices"], count: accessors.count, "primitives.indices")
                 try reference(primitive["material"], count: materials.count, "primitives.material")
                 if let indices = primitive["indices"] {
@@ -364,10 +374,12 @@ enum GLBPreflight {
             guard let animationSamplers = animation["samplers"] as? [[String: Any]],
                   let channels = animation["channels"] as? [[String: Any]] else { throw fail("Invalid animation") }
             for sampler in animationSamplers {
+                guard sampler["input"] != nil, sampler["output"] != nil else { throw fail("Missing animation accessor") }
                 try reference(sampler["input"], count: accessors.count, "animations.samplers.input")
                 try reference(sampler["output"], count: accessors.count, "animations.samplers.output")
             }
             for channel in channels {
+                guard channel["sampler"] != nil, channel["target"] is [String: Any] else { throw fail("Invalid animation channel") }
                 try reference(channel["sampler"], count: animationSamplers.count, "animations.channels.sampler")
                 if let target = channel["target"] as? [String: Any] {
                     try reference(target["node"], count: nodes.count, "animations.channels.target.node")

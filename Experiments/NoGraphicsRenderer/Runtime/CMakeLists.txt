@@ -57,8 +57,8 @@ if(EXISTS "${KTX}/libktx.a")
     target_link_libraries(model_metal PRIVATE "-framework Metal" "-framework Foundation" "-framework QuartzCore")
     target_link_libraries(model_gpu PRIVATE model_metal "${KTX}/libktx.a")
     set(GLB_SHARED_SOURCES
-        "${REPO}/ModelLoading/GLBPreflight.swift" "${REPO}/ModelLoading/ModelLoadBudget.swift"
-        "${REPO}/ModelLoading/ViewerModelError.swift" "${REPO}/Shared/EntityFraming.swift")
+        "${REPO}/Sources/Renderer/Loading/GLBPreflight.swift" "${REPO}/Sources/Renderer/Loading/ModelLoadBudget.swift"
+        "${REPO}/Sources/Renderer/Loading/ViewerModelError.swift" "${REPO}/Shared/EntityFraming.swift")
     set(MAPPED_SOURCES NoGraphics/MappedGLB.swift ${GLB_SHARED_SOURCES})
     list(TRANSFORM MAPPED_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" REGEX "^[^/]")
     add_custom_command(OUTPUT libMappedGLB.a MappedGeometry.swiftmodule
@@ -68,7 +68,8 @@ if(EXISTS "${KTX}/libktx.a")
         DEPENDS ${MAPPED_SOURCES} NoGraphics/module.modulemap NoGraphics/ModelGPU.h VERBATIM)
     add_custom_target(mapped_geometry ALL DEPENDS libMappedGLB.a MappedGeometry.swiftmodule model_gpu)
     if(EXISTS "${VENDOR}/GLTFKit2.framework")
-        set(GLB_MODEL_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/GLBModel.swift"
+        set(GLB_MODEL_SOURCES "${REPO}/Sources/Renderer/Loading/GLBModel.swift"
+            "${REPO}/Sources/Renderer/Loading/GLBRenderCapabilities.swift"
             "${REPO}/ThirdParty/GLTFKit2/GLTFAccessorArrays.swift" ${GLB_SHARED_SOURCES})
         add_custom_command(OUTPUT libGLBModelRuntime.a GLBModelRuntime.swiftmodule
             COMMAND "${XCRUN}" -sdk macosx swiftc -O -target arm64-apple-macos26.0 -parse-as-library

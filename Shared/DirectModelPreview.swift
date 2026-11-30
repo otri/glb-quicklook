@@ -14,7 +14,7 @@ func preparePreview(_ url: URL, budget: ModelLoadBudget, rotatingNode: String? =
                     progress: ModelLoadReporter) async throws -> DirectModelPreview {
     progress(.preflight)
     let doc = try GLBPreflight.validate(url: url, budget: budget)
-    try checkMaterialSupport(doc)
+    try GLBRenderCapabilities.check(doc)
     try Task.checkCancellation()
     progress(.parsing)
     let model = try GLBModel(validatedURL: url, budget: budget)

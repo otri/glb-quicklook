@@ -60,8 +60,7 @@ targets:
       - GLBQuickLook
       - Localization
       - Shared
-      - ModelLoading
-      - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
+      - Sources/Renderer/Loading
       - path: ThirdParty/GLTFKit2
         includes: ["GLTFAccessorArrays.swift"]
       - path: ThirdParty/RendererNotices.txt
@@ -107,8 +106,7 @@ targets:
       - PreviewExtension
       - Localization
       - Shared
-      - ModelLoading
-      - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
+      - Sources/Renderer/Loading
       - path: ThirdParty/GLTFKit2
         includes: ["GLTFAccessorArrays.swift"]
     settings:
@@ -151,10 +149,10 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
     sources:
-      - Tests
+      - Tests/Renderer
+      - Tests/Viewer
       - Shared
-      - ModelLoading
-      - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
+      - Sources/Renderer/Loading
       - path: ThirdParty/GLTFKit2
         includes: ["GLTFAccessorArrays.swift"]
       - PreviewExtension/PreviewViewController.swift
@@ -178,8 +176,7 @@ targets:
     sources:
       - Tools/FuzzProbe
       - Shared
-      - ModelLoading
-      - Experiments/NoGraphicsRenderer/Runtime/NoGraphics/GLBModel.swift
+      - Sources/Renderer/Loading
       - path: ThirdParty/GLTFKit2
         includes: ["GLTFAccessorArrays.swift"]
     settings:

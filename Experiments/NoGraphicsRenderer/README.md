@@ -20,7 +20,7 @@ var material = try model.prepare(on: gpu, material: cameraAndLights)
 let completed = withExtendedLifetime(model) { model_draw(gpu, &material, background) }
 ```
 
-[Loader](Runtime/NoGraphics/GLBModel.swift) · [Original-GLB timings and mip verification](../../Benchmarks/2026-11-29-m2-max-mip-scheduling.md)
+[Loader](../../Sources/Renderer/Loading/GLBModel.swift) · [Original-GLB timings and mip verification](../../Benchmarks/2026-11-29-m2-max-mip-scheduling.md)
 
 ## Components
 

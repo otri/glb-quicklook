@@ -17,7 +17,7 @@ if(TARGET model_gpu AND EXISTS "${VENDOR}/GLTFKit2.framework")
     target_link_libraries(frame_diagnostics PRIVATE model_gpu)
     target_include_directories(frame_diagnostics PRIVATE "${KTX}/Headers")
     set(SWIFT_SOURCES Frames/ModelCLI.swift Frames/VerifyModels.swift Frames/RealityFrame.swift Frames/DirectComparison.swift Frames/TextureProfile.swift Frames/SplitComparison.swift
-        "${REPO}/ModelLoading/ViewerModelError.swift" "${REPO}/ModelLoading/GLBPreflight.swift" "${REPO}/ModelLoading/ModelLoadBudget.swift"
+        "${REPO}/Sources/Renderer/Loading/ViewerModelError.swift" "${REPO}/Sources/Renderer/Loading/GLBPreflight.swift" "${REPO}/Sources/Renderer/Loading/ModelLoadBudget.swift"
         "${REPO}/Shared/ModelTransform.swift" "${REPO}/Shared/ModelLoadStage.swift" Frames/RealityModelLoader.swift "${REPO}/Shared/EntityFraming.swift"
         "${REPO}/ThirdParty/GLTFKit2/GLTFAccessorArrays.swift" "${REPO}/ThirdParty/GLTFKit2/GLTFRealityKit.swift" "${REPO}/ThirdParty/GLTFKit2/GLTFAnimationHelpers.swift")
     list(TRANSFORM SWIFT_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" REGEX "^[^/]")
