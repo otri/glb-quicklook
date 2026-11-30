@@ -21,6 +21,8 @@ GpuHeap import_mapping(Device *, void *, size_t);
 void release_mapping(GpuHeap);
 Texture *load_raster(TextureDescriptorHeap *, uint32, const uint8_t *, size_t, bool);
 void release_raster(Texture *);
+uint64_t make_material_sampler(Device *, unsigned, void **);
+void release_material_sampler(void *);
 RenderView *surface_view(Device *, void *, uint32x2 *);
 void release_surface_view(Device *, RenderView *);
 }
@@ -81,10 +83,10 @@ struct Target {
     }
 };
 
-struct Draw { ModelMaterial material; void *vertices, *normals, *uv; uint32_t stride; simd_float4 scale, translation; simd_float4x4 worldFromClip; simd_float4 background; simd_float2 viewport; void *extraUV; };
+struct Draw { ModelMaterial material; void *vertices, *normals, *uv; uint32_t stride; simd_float4 scale, translation; simd_float4x4 worldFromClip; simd_float4 background; simd_float2 viewport; void *extraUV, *tangents; };
 static_assert(sizeof(ModelExtraUV) == 32 && sizeof(ModelVertex) == 48);
 static_assert(offsetof(ModelMaterial, emissiveFactor) == 208 && offsetof(ModelMaterial, emissiveSlot) == 224);
-static_assert(offsetof(Draw, vertices) == 240);
+static_assert(offsetof(Draw, vertices) == sizeof(ModelMaterial));
 
 enum class MaterialShader { standard, multiUV, emissive, emissiveUV, unlit, count };
 struct ShaderNames { const char *vertex, *fragment; };
@@ -95,7 +97,7 @@ constexpr std::array<ShaderNames, size_t(MaterialShader::count)> shaders{{
 }};
 
 MaterialShader materialShader(const ModelMaterial &m, bool multiUV) {
-    if (m.unlit) return MaterialShader::unlit;
+    if (m.unlit == 1 || (m.unlit == 2 && simd_all(m.emissiveFactor == 0.0f))) return MaterialShader::unlit;
     if (simd_any(m.emissiveFactor != 0.0f)) return multiUV ? MaterialShader::emissiveUV : MaterialShader::emissive;
     return multiUV ? MaterialShader::multiUV : MaterialShader::standard;
 }
@@ -131,12 +133,29 @@ struct ModelGPU {
     std::array<Image, ModelMaxImages> images;
     std::vector<ModelPart> parts;
     gpu::GpuHeap partRoots{};
-    std::array<std::array<gpu::PSO *, 2>, shaders.size()> materialPipelines{};
+    std::array<std::array<gpu::PSO *, 4>, shaders.size()> materialPipelines{};
     simd_float4 lastSortEye{};
     static constexpr size_t rootStride = (sizeof(Draw) + 255) & ~size_t(255);
 
 
+    struct Sampler { uint64_t id{}; void *owner{}; };
+    std::array<Sampler, 256> samplers{};
+
+    bool resolveSamplers(ModelMaterial &m) {
+        for (auto &code : m.customSamplers) {
+            if (!code) continue;
+            const auto bits = code - 1;
+            if (bits >= samplers.size() || (bits & 3) == 3 || ((bits >> 2) & 3) == 3 || bits >> 6 > 2) return false;
+            auto &s = samplers[bits];
+            if (!s.id) s.id = gpu::make_material_sampler(device, unsigned(bits), &s.owner);
+            if (!s.id) return false;
+            code = s.id;
+        }
+        return true;
+    }
+
     ~ModelGPU() {
+        for (auto &s : samplers) if (s.owner) gpu::release_material_sampler(s.owner);
         gpu::destroy_command_pool(pool);
         gpu::destroy_timeline_semaphore(timeline);
         for (auto &variants : materialPipelines)
@@ -172,8 +191,8 @@ struct ModelGPU {
     }
 };
 
-static gpu::PSO *materialPipeline(ModelGPU *g, MaterialShader shader, bool blend) {
-    auto &pso = g->materialPipelines[size_t(shader)][blend];
+static gpu::PSO *materialPipeline(ModelGPU *g, MaterialShader shader, bool blend, bool doubleSided = false) {
+    auto &pso = g->materialPipelines[size_t(shader)][2 * doubleSided + blend];
     if (pso) return pso;
     const auto &names = shaders[size_t(shader)];
     const gpu::ByteSpan library{model_shader, model_shader_len};
@@ -183,7 +202,8 @@ static gpu::PSO *materialPipeline(ModelGPU *g, MaterialShader shader, bool blend
         .alpha = {gpu::BlendFactor::one, gpu::BlendFactor::one_minus_source_alpha}}};
     pso = gpu::create_graphics_pso(g->device, {.vertex = {library, names.vertex},
         .fragment = {library, names.fragment},
-        .color_targets = {color}, .depth_format = gpu::Format::d32_float});
+        .color_targets = {color}, .depth_format = gpu::Format::d32_float,
+        .rasterization = {.cull = doubleSided ? gpu::CullMode::none : gpu::CullMode::clockwise}});
     return pso;
 }
 
@@ -313,13 +333,24 @@ bool model_geometry(ModelGPU *g, const ModelVertex *vertices, uint32_t count,
 
 bool model_geometry_with_uvs(ModelGPU *g, const ModelVertex *vertices, uint32_t count,
                              const uint32_t *indices, uint32_t indexCount, const ModelExtraUV *extraUV) {
+    return model_geometry_with_attributes(g, vertices, count, indices, indexCount, extraUV, nullptr);
+}
+
+bool model_geometry_with_attributes(ModelGPU *g, const ModelVertex *vertices, uint32_t count,
+                                    const uint32_t *indices, uint32_t indexCount, const ModelExtraUV *extraUV,
+                                    const simd_float4 *tangents) {
     if (g->file.owner || g->vertices.owner || g->indices.owner) return false;
     g->indexCount = indexCount;
     const size_t vertexBytes = sizeof(*vertices) * count;
     const size_t uvBytes = extraUV ? sizeof(*extraUV) * count : 0;
-    g->vertices = gpu::create_gpu_heap(g->device, vertexBytes + uvBytes);
+    const size_t tangentBytes = tangents ? sizeof(*tangents) * count : 0;
+    g->vertices = gpu::create_gpu_heap(g->device, vertexBytes + uvBytes + tangentBytes);
     g->indices = gpu::create_gpu_heap(g->device, sizeof(*indices) * indexCount);
     if (!g->vertices.range.cpu || !g->indices.range.cpu) return false;
+    if (tangents) {
+        std::memcpy(g->vertices.range.cpu + vertexBytes + uvBytes, tangents, tangentBytes);
+        g->draw.tangents = g->vertices.range.gpu + vertexBytes + uvBytes;
+    }
     if (extraUV) {
         std::memcpy(g->vertices.range.cpu + vertexBytes, extraUV, uvBytes);
         g->draw.extraUV = g->vertices.range.gpu + vertexBytes;
@@ -335,7 +366,12 @@ bool model_geometry_with_uvs(ModelGPU *g, const ModelVertex *vertices, uint32_t 
 bool model_set_parts(ModelGPU *g, const ModelPart *parts, uint32_t count) {
     if (!parts || !count || g->partRoots.owner) return false;
     uint64_t indices = 0;
-    for (uint32_t i = 0; i < count; ++i) indices += parts[i].count;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto &part = parts[i];
+        if (!part.count || part.topology > ModelPoints ||
+            (part.topology == ModelTriangles && part.count % 3) || (part.topology == ModelLines && part.count % 2)) return false;
+        indices += part.count;
+    }
     if (indices != g->indexCount) return false;
     g->partRoots = gpu::create_gpu_heap(g->device, size_t(count) * ModelGPU::rootStride);
     if (!g->partRoots.range.cpu) return false;
@@ -693,6 +729,7 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
     g->hasTimestamps = false;
     if (!g->indexCount) return false;
     g->draw.material = *material;
+    if (!g->resolveSamplers(g->draw.material)) return false;
     if (g->presents != (surface != nullptr)) return false;
     const uint32_t effects = material->effects;
     if (effects && !prepareEffects(g, effects)) return false;
@@ -702,17 +739,19 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
     std::memcpy(g->root.range.cpu, &g->draw, sizeof(Draw));
     // Material ranges share a camera and contiguous index buffer. Blended triangles
     // are sorted in camera depth before drawing them over the opaque ranges.
-    struct Range { byte *root; gpu::GpuRange indices; uint32_t count, alpha; float depth; gpu::PSO *pipeline; };
+    struct Range { byte *root; gpu::GpuRange indices; uint32_t count, alpha; gpu::PrimitiveTopology topology; float depth; gpu::PSO *pipeline; };
     std::vector<Range> ranges;
     const size_t count = std::max<size_t>(1, g->parts.size());
     bool needsBlend = false;
     for (size_t i = 0, offset = 0; i < count; ++i) {
         auto root = g->root.range.gpu;
         uint32_t n = g->indexCount, alpha = material->alphaMode;
+        auto topology = gpu::PrimitiveTopology::triangles;
         if (!g->parts.empty()) {
             const auto &part = g->parts[i];
             Draw d = g->draw;
             d.material = part.material;
+            if (!g->resolveSamplers(d.material)) return false;
             d.material.clipFromWorld = material->clipFromWorld;
             d.material.eye = material->eye;
             d.material.keyLight = material->keyLight;
@@ -725,6 +764,8 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
             root = g->partRoots.range.gpu + i * ModelGPU::rootStride;
             n = part.count;
             alpha = part.material.alphaMode;
+            if (part.topology == ModelLines) topology = gpu::PrimitiveTopology::lines;
+            if (part.topology == ModelPoints) topology = gpu::PrimitiveTopology::points;
         }
         size_t stride = g->indexType == gpu::IndexType::uint32 ? 4 : 2;
         float partDepth = 0;
@@ -732,7 +773,7 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
             needsBlend = true;
             const auto *v = reinterpret_cast<const ModelVertex *>(g->vertices.range.cpu);
             auto *idx = reinterpret_cast<uint32_t *>(g->indices.range.cpu + offset);
-            if (simd_any(material->eye != g->lastSortEye)) {
+            if (topology == gpu::PrimitiveTopology::triangles && simd_any(material->eye != g->lastSortEye)) {
                 struct Triangle { uint32_t a, b, c; float depth; };
                 std::vector<Triangle> triangles;
                 triangles.reserve(n / 3);
@@ -748,9 +789,9 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
         }
         const auto &rangeMaterial = g->parts.empty() ? *material : g->parts[i].material;
         auto shader = materialShader(rangeMaterial, g->draw.extraUV != nullptr);
-        auto *pipeline = materialPipeline(g, shader, alpha == 2);
+        auto *pipeline = materialPipeline(g, shader, alpha == 2, rangeMaterial.doubleSided);
         if (!pipeline) return false;
-        ranges.push_back({root, {static_cast<byte *>(g->indexRange.gpu) + offset, n * stride}, n, alpha, partDepth, pipeline});
+        ranges.push_back({root, {static_cast<byte *>(g->indexRange.gpu) + offset, n * stride}, n, alpha, topology, partDepth, pipeline});
         offset += n * stride;
     }
     g->lastSortEye = material->eye;
@@ -813,7 +854,7 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
         gpu::begin_render_pass(cmd, {.depth = {.render_view = target.view, .load = gpu::LoadOp::clear}});
         gpu::bind_pso(cmd, pso);
         gpu::set_depth_stencil(cmd, {.depth_test = true, .depth_write = true});
-        for (const auto &r : ranges) gpu::draw_indexed(cmd, r.root, r.indices, g->indexType, r.count);
+        for (const auto &r : ranges) gpu::draw_indexed(cmd, r.root, r.indices, g->indexType, r.count, 1, 0, 0, 0, r.topology);
         gpu::end_render_pass(cmd);
         gpu::barrier(cmd, gpu::Stage::depth_stencil_tests, gpu::Access::depth_stencil_write,
                      gpu::Stage::fragment, gpu::Access::shader_read);
@@ -838,7 +879,7 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
     for (const auto &r : ranges) {
         gpu::bind_pso(cmd, r.pipeline);
         gpu::set_depth_stencil(cmd, {.depth_test = true, .depth_write = r.alpha != 2});
-        gpu::draw_indexed(cmd, r.root, r.indices, g->indexType, r.count);
+        gpu::draw_indexed(cmd, r.root, r.indices, g->indexType, r.count, 1, 0, 0, 0, r.topology);
     }
     gpu::end_render_pass(cmd);
     if (effects & ModelFXAA) {

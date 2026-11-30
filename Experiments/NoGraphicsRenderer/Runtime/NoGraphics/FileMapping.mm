@@ -9,6 +9,27 @@
 #include <unistd.h>
 
 namespace gpu {
+// Descriptor bits match the Swift material loader. Zero in the draw constants
+// selects the shader's existing inline sampler and never allocates an object.
+uint64_t make_material_sampler(Device *device, unsigned bits, void **owner) {
+    static const MTLSamplerAddressMode address[] = {
+        MTLSamplerAddressModeRepeat, MTLSamplerAddressModeClampToEdge, MTLSamplerAddressModeMirrorRepeat
+    };
+    auto descriptor = [MTLSamplerDescriptor new];
+    descriptor.supportArgumentBuffers = YES;
+    descriptor.sAddressMode = address[bits & 3];
+    descriptor.tAddressMode = address[(bits >> 2) & 3];
+    descriptor.minFilter = bits & 16 ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+    descriptor.magFilter = bits & 32 ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+    descriptor.mipFilter = static_cast<MTLSamplerMipFilter>(bits >> 6);
+    auto state = [device->metal newSamplerStateWithDescriptor:descriptor];
+    [descriptor release];
+    *owner = state;
+    return state ? state.gpuResourceID._impl : 0;
+}
+
+void release_material_sampler(void *owner) { [(id<MTLSamplerState>)owner release]; }
+
 // Decode embedded raster images into mipmapped textures and bind their sampling views.
 Texture *load_raster(TextureDescriptorHeap *heap, uint32 index, const uint8_t *bytes, size_t length, bool srgb) {
     auto device = heap->device;

@@ -350,14 +350,19 @@ enum GLBPreflight {
                     bytes += Double(vertices) * 96
                     let indices = primitive["indices"] as? Int
                     let count = try indices.map { try integer(accessors[$0]["count"], "accessors.count") } ?? vertices
-                    bytes += Double(count) * 4
+                    let indexBytes = Double(count) * 4
+                    switch primitive["mode"] as? Int {
+                    case 2, 3: bytes += indexBytes * 2 // line loop or strip
+                    case 5, 6: bytes += indexBytes * 3 // triangle strip or fan
+                    default: bytes += indexBytes
+                    }
                 }
             }
             meshBytes.append(bytes)
         }
         let geometry = nodes.reduce(0.0) { $0 + (($1["mesh"] as? Int).map { meshBytes[$0] } ?? 0) }
         var pixels = 0.0
-        for image in images {
+        for (imageIndex, image) in images.enumerated() {
             try Task.checkCancellation()
             try reference(image["bufferView"], count: views.count, "images.bufferView")
             if let index = image["bufferView"] as? Int {
@@ -369,18 +374,9 @@ enum GLBPreflight {
                     pixels += ModelLoadBudget.texturePixels(bytes[start..<start + length])
                 }
             } else if let uri = image["uri"] as? String {
-                if uri.hasPrefix("data:"), let comma = uri.firstIndex(of: ","),
-                   let bytes = Data(base64Encoded: String(uri[uri.index(after: comma)...])) {
-                    pixels += ModelLoadBudget.texturePixels(bytes)
-                } else if let resource = URL(string: uri, relativeTo: baseURL)?.absoluteURL,
-                          resource.isFileURL {
-                    if let size = try? resource.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                        try budget.reserve(ram: Double(size))
-                        if let bytes = try? Data(contentsOf: resource, options: .mappedIfSafe) {
-                            pixels += ModelLoadBudget.texturePixels(bytes)
-                        }
-                    }
-                }
+                pixels += try budget.registerImage(uri, at: imageIndex, relativeTo: baseURL)
+            } else {
+                throw fail("Missing image resource")
             }
         }
         let decoded = 512 * 1024 * 1024 - remainingDecodeBytes

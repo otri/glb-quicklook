@@ -13,12 +13,13 @@ struct Material {
     float alphaCutoff;
     uint clampMask, separateOcclusionSlot;
     float3 emissiveFactor;
-    uint emissiveSlot, unlit;
+    uint emissiveSlot, unlit, doubleSided;
+    ulong customSamplers[5];
 };
 struct LightingUV { float2 metallicRoughness, normalUV, occlusion; };
 struct ExtraUV { LightingUV lighting; float2 emissiveUV; };
-struct Draw { Material mat; device const uchar *vertices, *normals, *uv; uint stride; float4 scale, translation; float4x4 worldFromClip; float4 background; float2 viewport; device const ExtraUV *extraUV; };
-struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; float4 solidColor; };
+struct Draw { Material mat; device const uchar *vertices, *normals, *uv; uint stride; float4 scale, translation; float4x4 worldFromClip; float4 background; float2 viewport; device const ExtraUV *extraUV; device const float4 *tangents; };
+struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; float4 solidColor; float4 tangent; float pointSize [[point_size]]; };
 struct MultiUVRaster { Raster base; LightingUV uv; };
 struct EmissiveUVRaster { Raster base; ExtraUV uv; };
 
@@ -34,15 +35,17 @@ Raster meshVertex(uint id, constant Draw &draw) {
         float3 n = *reinterpret_cast<device const packed_float3 *>(draw.normals + offset);
         float2 uv = *reinterpret_cast<device const packed_float2 *>(draw.uv + offset);
         p = p * draw.scale.xyz + draw.translation.xyz;
-        return {draw.mat.clipFromWorld * float4(p, 1), p, normalize(n / draw.scale.xyz), uv, 1};
+        return {draw.mat.clipFromWorld * float4(p, 1), p, normalize(n / draw.scale.xyz), uv, 1, 0, 1};
     }
     Vertex v = reinterpret_cast<device const Vertex *>(draw.vertices)[id];
     float3 p = v.position.xyz, n = v.normal.xyz;
+    float4 tangent = draw.tangents ? draw.tangents[id] : float4(0);
     if (v.normal.w != 0) {
         p = spinY(p - draw.mat.spin.xyz, draw.mat.spin.w) + draw.mat.spin.xyz;
         n = spinY(n, draw.mat.spin.w);
+        tangent.xyz = spinY(tangent.xyz, draw.mat.spin.w);
     }
-    return {draw.mat.clipFromWorld * float4(p, 1), p, n, v.uv, float4(v.solidColor)};
+    return {draw.mat.clipFromWorld * float4(p, 1), p, n, v.uv, float4(v.solidColor), tangent, 1};
 }
 
 vertex Raster modelVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)]]) {
@@ -67,6 +70,8 @@ float4 sampleLinear(texture2d<float> map, float2 uv, bool nearestMip) {
 float4 sampleMap(ulong base, uint slot, float2 uv, constant Material &m, uint role) {
     ulong id = base + slot + (slot >= 3 ? 3 : 0);
     auto map = *reinterpret_cast<thread texture2d<float>*>(&id);
+    ulong custom = m.customSamplers[role];
+    if (custom) return map.sample(*reinterpret_cast<thread sampler *>(&custom), uv);
     uint bit = 1u << role;
     bool nearest = m.nearestMipMask & bit;
     bool clampT = m.clampMask & (role == 4 ? 1u << 9 : bit << 4);
@@ -156,15 +161,22 @@ float4 surfaceColor(Raster in, constant Material &m, ulong pool) {
     return color;
 }
 
-fragment void coverageDepth(Raster in [[stage_in]], constant Draw &draw [[buffer(0)]],
+float4 unlitColor(Raster in, constant Material &m, ulong pool) {
+    float4 color = surfaceColor(in, m, pool);
+    if (m.alphaMode == 1 && color.a < m.alphaCutoff) discard_fragment();
+    return float4(color.rgb, m.alphaMode == 2 ? color.a : 1);
+}
+
+fragment void coverageDepth(Raster in [[stage_in]], bool front [[front_facing]], constant Draw &draw [[buffer(0)]],
                             constant ulong &pool [[buffer(1)]]) {
+    if (!draw.mat.doubleSided && !front) discard_fragment();
     if (draw.mat.alphaMode == 0) return;
     float alpha = surfaceColor(in, draw.mat, pool).a;
     float cutoff = draw.mat.alphaMode == 1 ? draw.mat.alphaCutoff : 0.5f;
     if (alpha < cutoff) discard_fragment();
 }
 
-float4 shadeModel(Raster in, LightingUV uv, constant Draw &draw, ulong pool) {
+float4 shadeModel(Raster in, LightingUV uv, constant Draw &draw, ulong pool, bool front) {
     constant Material &m = draw.mat;
     float4 color = surfaceColor(in, m, pool);
     if (m.alphaMode == 1 && color.a < m.alphaCutoff) discard_fragment();
@@ -173,21 +185,30 @@ float4 shadeModel(Raster in, LightingUV uv, constant Draw &draw, ulong pool) {
     float3 orm = 1;
     if (m.slots.y != UINT_MAX) orm = sampleMap(pool, m.slots.y, uv.metallicRoughness, m, 1).rgb;
     float2 rm = saturate(m.solid ? in.uv : orm.gb * m.factors.xy);
-    float3 mapped = float3(0, 0, 1);
-    if (m.slots.z != UINT_MAX) mapped = sampleMap(pool, m.slots.z, uv.normalUV, m, 2).xyz * 2 - 1;
-    mapped.xy *= m.factors.z;
-    float3 n = dot(in.normal, in.normal) > 1e-12 ? normalize(in.normal) : normalize(cross(dfdy(in.world), dfdx(in.world)));
     float3 dx = dfdx(in.world), dy = dfdy(in.world);
-    float2 ux = dfdx(uv.normalUV), uy = dfdy(uv.normalUV);
-    float det = ux.x * uy.y - ux.y * uy.x;
-    float3 tangent = (dx * uy.y - dy * ux.y) * sign(det);
-    tangent -= n * dot(n, tangent);
-    if (dot(tangent, tangent) > 1e-20 && abs(det) > 1e-14) {
-        tangent = normalize(tangent);
-        float3 bitangent = cross(n, tangent);
-        bitangent *= sign(dot(bitangent, (dy * ux.x - dx * uy.x) * sign(det)));
-        n = normalize(tangent * mapped.x + bitangent * mapped.y + n * mapped.z);
+    float3 geometric = cross(dy, dx) * (front ? 1.0f : -1.0f);
+    float3 normal = dot(in.normal, in.normal) > 1e-12f ? in.normal : geometric;
+    float3 n = dot(normal, normal) > 1e-20f ? normalize(normal) : float3(0, 0, 1);
+    if (m.slots.z != UINT_MAX) {
+        float3 mapped = sampleMap(pool, m.slots.z, uv.normalUV, m, 2).xyz * 2 - 1;
+        mapped.xy *= m.factors.z;
+        float3 tangent = in.tangent.xyz;
+        float handedness = in.tangent.w;
+        if (handedness == 0) {
+            float2 ux = dfdx(uv.normalUV), uy = dfdy(uv.normalUV);
+            float det = ux.x * uy.y - ux.y * uy.x;
+            tangent = (dx * uy.y - dy * ux.y) * sign(det);
+            float3 bitangent = (dy * ux.x - dx * uy.x) * sign(det);
+            handedness = sign(dot(cross(n, tangent), bitangent));
+        }
+        tangent -= n * dot(n, tangent);
+        if (dot(tangent, tangent) > 1e-20f && handedness != 0) {
+            tangent = normalize(tangent);
+            float3 mappedNormal = tangent * mapped.x + cross(n, tangent) * sign(handedness) * mapped.y + n * mapped.z;
+            if (dot(mappedNormal, mappedNormal) > 1e-12f) n = normalize(mappedNormal);
+        }
     }
+    if (!front && m.doubleSided) n = -n;
     if (m.slots.w == 1) return float4(base, 1);
     if (m.slots.w == 2) return float4(0, rm, 1);
     if (m.slots.w == 3) return float4(n * 0.5f + 0.5f, 1);
@@ -202,18 +223,18 @@ float4 shadeModel(Raster in, LightingUV uv, constant Draw &draw, ulong pool) {
                 + 0.055f * ao * base * (1-rm.y), alpha);
 }
 
-fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buffer(0)]],
+fragment float4 modelFragment(Raster in [[stage_in]], bool front [[front_facing]], constant Draw &draw [[buffer(0)]],
                               constant ulong &pool [[buffer(1)]]) {
-    return shadeModel(in, {in.uv, in.uv, in.uv}, draw, pool);
+    return shadeModel(in, {in.uv, in.uv, in.uv}, draw, pool, front);
 }
 
-fragment float4 multiUVFragment(MultiUVRaster in [[stage_in]], constant Draw &draw [[buffer(0)]],
+fragment float4 multiUVFragment(MultiUVRaster in [[stage_in]], bool front [[front_facing]], constant Draw &draw [[buffer(0)]],
                                 constant ulong &pool [[buffer(1)]]) {
-    return shadeModel(in.base, in.uv, draw, pool);
+    return shadeModel(in.base, in.uv, draw, pool, front);
 }
 
-float4 shadeEmissive(Raster in, LightingUV uv, float2 emissiveUV, constant Draw &draw, ulong pool) {
-    float4 color = shadeModel(in, uv, draw, pool);
+float4 shadeEmissive(Raster in, LightingUV uv, float2 emissiveUV, constant Draw &draw, ulong pool, bool front) {
+    float4 color = draw.mat.unlit == 2 ? unlitColor(in, draw.mat, pool) : shadeModel(in, uv, draw, pool, front);
     if (draw.mat.slots.w == 0) {
         float3 emission = draw.mat.emissiveFactor;
         if (draw.mat.emissiveSlot)
@@ -223,21 +244,19 @@ float4 shadeEmissive(Raster in, LightingUV uv, float2 emissiveUV, constant Draw 
     return color;
 }
 
-fragment float4 emissiveFragment(Raster in [[stage_in]], constant Draw &draw [[buffer(0)]],
+fragment float4 emissiveFragment(Raster in [[stage_in]], bool front [[front_facing]], constant Draw &draw [[buffer(0)]],
                                  constant ulong &pool [[buffer(1)]]) {
-    return shadeEmissive(in, {in.uv, in.uv, in.uv}, in.uv, draw, pool);
+    return shadeEmissive(in, {in.uv, in.uv, in.uv}, in.uv, draw, pool, front);
 }
 
-fragment float4 emissiveUVFragment(EmissiveUVRaster in [[stage_in]], constant Draw &draw [[buffer(0)]],
+fragment float4 emissiveUVFragment(EmissiveUVRaster in [[stage_in]], bool front [[front_facing]], constant Draw &draw [[buffer(0)]],
                                    constant ulong &pool [[buffer(1)]]) {
-    return shadeEmissive(in.base, in.uv.lighting, in.uv.emissiveUV, draw, pool);
+    return shadeEmissive(in.base, in.uv.lighting, in.uv.emissiveUV, draw, pool, front);
 }
 
 fragment float4 unlitFragment(Raster in [[stage_in]], constant Draw &draw [[buffer(0)]],
                               constant ulong &pool [[buffer(1)]]) {
-    float4 color = surfaceColor(in, draw.mat, pool);
-    if (draw.mat.alphaMode == 1 && color.a < draw.mat.alphaCutoff) discard_fragment();
-    return float4(color.rgb, draw.mat.alphaMode == 2 ? color.a : 1);
+    return unlitColor(in, draw.mat, pool);
 }
 
 struct ScreenVertex { float4 position [[position]]; float2 uv; };

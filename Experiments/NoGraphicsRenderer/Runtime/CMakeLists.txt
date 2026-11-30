@@ -25,9 +25,11 @@ if(EXISTS "${KTX}/libktx.a")
     foreach(path include/NoGraphicsAPI/NoGraphicsAPI.hpp src/NoGraphicsAPIMetal.mm)
         configure_file("${nographicsapi_SOURCE_DIR}/${path}" "${LOCAL_METAL}/${path}" COPYONLY)
     endforeach()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS NoGraphics/etc2-metal.patch)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS NoGraphics/etc2-metal.patch NoGraphics/topology-metal.patch)
     find_program(PATCH patch REQUIRED)
     execute_process(COMMAND "${PATCH}" -s -f -p1 -i "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/etc2-metal.patch"
+                    WORKING_DIRECTORY "${LOCAL_METAL}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${PATCH}" -s -f -p1 -i "${CMAKE_CURRENT_SOURCE_DIR}/NoGraphics/topology-metal.patch"
                     WORKING_DIRECTORY "${LOCAL_METAL}" COMMAND_ERROR_IS_FATAL ANY)
     add_library(model_metal STATIC NoGraphics/FileMapping.mm)
     target_link_libraries(model_metal PUBLIC "-framework CoreGraphics" "-framework IOSurface" "-framework MetalKit" "-framework ImageIO")
@@ -69,6 +71,7 @@ if(EXISTS "${KTX}/libktx.a")
     add_custom_target(mapped_geometry ALL DEPENDS libMappedGLB.a MappedGeometry.swiftmodule model_gpu)
     if(EXISTS "${VENDOR}/GLTFKit2.framework")
         set(GLB_MODEL_SOURCES "${REPO}/Sources/Renderer/Loading/GLBModel.swift"
+            "${REPO}/Sources/Renderer/Loading/PrimitiveIndices.swift"
             "${REPO}/Sources/Renderer/Loading/GLBRenderCapabilities.swift"
             "${REPO}/ThirdParty/GLTFKit2/GLTFAccessorArrays.swift" ${GLB_SHARED_SOURCES})
         add_custom_command(OUTPUT libGLBModelRuntime.a GLBModelRuntime.swiftmodule

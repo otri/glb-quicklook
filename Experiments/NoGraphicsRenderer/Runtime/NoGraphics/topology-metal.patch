@@ -1,0 +1,42 @@
+--- a/include/NoGraphicsAPI/NoGraphicsAPI.hpp
++++ b/include/NoGraphicsAPI/NoGraphicsAPI.hpp
+@@ -821,8 +821,10 @@
+ // Storage is application-owned; these commands do not copy root bytes or allocate memory.
+ void draw(CommandBuffer* commands, const void* root, uint32 vertex_count, uint32 instance_count = 1, uint32 first_vertex = 0,
+           uint32 first_instance = 0) noexcept;
++enum class PrimitiveTopology { triangles, lines, points };
+ void draw_indexed(CommandBuffer* commands, const void* root, GpuRange indices, IndexType type, uint32 index_count, uint32 instance_count = 1,
+-                  uint32 first_index = 0, int32 vertex_offset = 0, uint32 first_instance = 0) noexcept;
++                  uint32 first_index = 0, int32 vertex_offset = 0, uint32 first_instance = 0,
++                  PrimitiveTopology topology = PrimitiveTopology::triangles) noexcept;
+ void draw_indirect(CommandBuffer* commands, const void* root, GpuRange arguments, uint32 draw_count = 1, uint32 stride = 0) noexcept;
+ void draw_indexed_indirect(CommandBuffer* commands, const void* root, GpuRange indices, IndexType type, GpuRange arguments, uint32 draw_count = 1,
+                            uint32 stride = 0) noexcept;
+--- a/src/NoGraphicsAPIMetal.mm
++++ b/src/NoGraphicsAPIMetal.mm
+@@ -1110,7 +1110,7 @@
+         }
+         pipeline.vertexFunctionDescriptor = vertex;
+         pipeline.fragmentFunctionDescriptor = fragment;
+-        pipeline.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
++        pipeline.inputPrimitiveTopology = MTLPrimitiveTopologyClassUnspecified;
+         color_targets(pipeline.colorAttachments, desc.color_targets);
+         NSError* error = nil;
+         id<MTLRenderPipelineState> state = [device->compiler newRenderPipelineStateWithDescriptor:pipeline compilerTaskOptions:nil error:&error];
+@@ -1765,12 +1765,14 @@
+ void draw_indexed(CommandBuffer* commands, const void* root, GpuRange indices, IndexType type, uint32 index_count, uint32 instance_count,
+-                  uint32 first_index, int32 vertex_offset, uint32 first_instance) noexcept
++                  uint32 first_index, int32 vertex_offset, uint32 first_instance, PrimitiveTopology topology) noexcept
+ {
+     @autoreleasepool
+     {
+         assert(commands->render && commands->pso && !commands->pso->mesh);
+         root_data(commands, root);
+         const uint64 offset = first_index * (type == IndexType::uint16 ? 2u : 4u);
+-        [commands->render drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:index_count
++        const MTLPrimitiveType primitive = topology == PrimitiveTopology::points ? MTLPrimitiveTypePoint :
++                                           topology == PrimitiveTopology::lines ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
++        [commands->render drawIndexedPrimitives:primitive indexCount:index_count
+                                      indexType:type == IndexType::uint16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
+                                    indexBuffer:reinterpret_cast<uintptr>(indices.gpu) + offset indexBufferLength:indices.size - offset
+                                  instanceCount:instance_count baseVertex:vertex_offset baseInstance:first_instance];

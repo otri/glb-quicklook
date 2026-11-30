@@ -1,5 +1,7 @@
+import CModelGPU
 import Foundation
 import GLTFKit2
+import simd
 import XCTest
 
 final class GLBPreflightTests: XCTestCase {
@@ -31,6 +33,10 @@ final class GLBPreflightTests: XCTestCase {
     }
 
     func testSparseTriangleAppliesZeroAndInterleavedBases() throws {
+        let side = 96
+        let gpu = try XCTUnwrap(model_create(UInt32(side), UInt32(side)))
+        defer { model_destroy(gpu) }
+        var reference: [UInt8]?
         for name in ["SparseTriangle", "CompressedSparseTriangle"] {
             let url = corpus.deletingLastPathComponent().appendingPathComponent(name + ".glb")
             try GLBPreflight.validate(url: url)
@@ -40,6 +46,20 @@ final class GLBPreflightTests: XCTestCase {
             let green = SIMD4<Float>(0, 1, 0, 1)
             XCTAssertEqual(packedFloat4Array(for: asset.accessors[1]), [green, SIMD4(1, 0, 0, Float(128) / 255), green])
             XCTAssertEqual(packedUInt32Array(for: asset.accessors[2]), [0, 2, 1])
+
+            XCTAssertTrue(model_clear_scene(gpu))
+            var m = try GLBModel(url).prepare(on: gpu, material: ModelMaterial())
+            m.slots.w = 1
+            m.clipFromWorld = matrix_identity_float4x4
+            m.clipFromWorld.columns.3.z = 0.5
+            XCTAssertTrue(model_draw(gpu, &m, [0, 0, 0, 1]))
+            var pixels = [UInt8](repeating: 0, count: side * side * 4)
+            XCTAssertTrue(model_readback(gpu, &pixels))
+            let colored = stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0 + 1] > 0 }
+            XCTAssertGreaterThan(colored.count, 1000)
+            XCTAssertTrue(colored.contains { pixels[$0] > pixels[$0 + 1] })
+            if let reference { XCTAssertTrue(reference == pixels, "Meshopt and plain sparse geometry must match") }
+            reference = pixels
         }
     }
 

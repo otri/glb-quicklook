@@ -28,8 +28,12 @@ typedef struct {
     simd_float3 emissiveFactor;
     uint32_t emissiveSlot; // slot plus one, zero uses the constant factor
     uint32_t unlit;
+    uint32_t doubleSided;
+    // Per-role sampler descriptor codes on input, resolved to Metal resource IDs in GPU draw constants.
+    uint64_t customSamplers[5];
 } ModelMaterial;
-typedef struct { ModelMaterial material; uint32_t count; } ModelPart;
+enum { ModelTriangles, ModelLines, ModelPoints };
+typedef struct { ModelMaterial material; uint32_t count, topology; } ModelPart;
 
 typedef enum { ModelRGBA8, ModelASTC4x4, ModelETC2RGB } ModelImageFormat;
 typedef enum { ModelNative, ModelLibKTX, ModelMetal, ModelSplitCPU } ModelConverter;
@@ -63,6 +67,9 @@ bool model_geometry(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
 typedef struct { simd_float2 metallicRoughness, normal, occlusion, emissive; } ModelExtraUV;
 bool model_geometry_with_uvs(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
                              const uint32_t *indices, uint32_t indexCount, const ModelExtraUV *extraUV);
+bool model_geometry_with_attributes(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
+                                    const uint32_t *indices, uint32_t indexCount, const ModelExtraUV *extraUV,
+                                    const simd_float4 *tangents);
 // The mapped bytes are valid until scene reset or destruction.
 const uint8_t *model_map_file(ModelGPU *gpu, const char *path, size_t length);
 typedef struct {

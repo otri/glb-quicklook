@@ -76,6 +76,7 @@ public final class MappedGLB {
         else { throw Unsupported("Inconsistent vertex streams") }
         let scale = try vec3(node["scale"], fallback: .one), shift = try vec3(node["translation"], fallback: .zero)
         guard scale.x != 0, scale.y != 0, scale.z != 0 else { throw Unsupported("Singular node scale") }
+        guard scale.x * scale.y * scale.z > 0 else { throw Unsupported("Mirrored node requires winding adjustment") }
         let a = try vec3(p.meta["min"]) * scale + shift, b = try vec3(p.meta["max"]) * scale + shift
         let frame = framingTransform(center: (a + b) * 0.5, extents: abs(b - a))
         var geometry = ModelMappedGeometry(position: p.offset, normal: n.offset, uv: uv.offset, indices: i.offset,
@@ -91,6 +92,7 @@ public final class MappedGLB {
               let normal = mat["normalTexture"] as? Object else { throw Unsupported("Expected three-map opaque material") }
         let color = (pbr["baseColorFactor"] as? [NSNumber])?.map(\.floatValue) ?? [1,1,1,1]
         guard color.count == 4 else { throw Unsupported("Invalid base color") }
+        material.doubleSided = mat["doubleSided"] as? Bool == true ? 1 : 0
         material.baseColor = .init(color[0], color[1], color[2], color[3])
         material.factors = .init((pbr["roughnessFactor"] as? NSNumber)?.floatValue ?? 1, (pbr["metallicFactor"] as? NSNumber)?.floatValue ?? 1,
                                  (normal["scale"] as? NSNumber)?.floatValue ?? 1, 0)
