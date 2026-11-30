@@ -37,15 +37,16 @@ Still nothing? Check the registration with `pluginkit -m | grep GLBQuickLook`.
 make fixtures  # download sample .glb files (Khronos samples) into fixtures/
 make fuzz-fixtures-check  # verify the checked-in targeted malformed/boundary GLBs
 make test      # unit tests
+make compatibility-test  # fetch pinned Khronos GLBs and verify their rendered frames or expected errors
 make stress-test  # generate a 501 MB grid in build/load-stress and exercise the Release loader
 make ql        # open a preview directly via qlmanage -p fixtures/Box.glb
 ```
 
-The [targeted fuzz corpus](TestAssets/Fuzz/README.md) includes intentional parser,
+The [targeted fuzz corpus](Tests/Fixtures/Fuzz/README.md) includes intentional parser,
 mesh, texture, and framing cases plus valid recovery controls. Regenerate it with
 `make fuzz-fixtures`; run the isolated loader and recovery checks with `make fuzz-test`.
 
-The viewer shares its [GLB loader and NoGraphicsAPI renderer](Experiments/NoGraphicsRenderer/README.md) with the offscreen benchmark harness.
+The app, extension and offscreen harness share [GLB loading and feature checks](Sources/Renderer/Loading/) and the [Metal renderer](Experiments/NoGraphicsRenderer/README.md). The renderer supports vertex colors, independent material UV sets and `KHR_texture_transform`. Rigid animated meshes open at their authored pose. See the [pinned sample suite](scripts/compatibility/README.md) for tested assets and known gaps.
 
 ## License
 

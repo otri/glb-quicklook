@@ -100,3 +100,12 @@ stress-test: gen $(DERIVED)/load-stress/grid.glb
 	TEST_RUNNER_GLB_STRESS_MODEL="$(abspath $(DERIVED)/load-stress/grid.glb)" xcodebuild \
 		-project $(APP).xcodeproj -scheme $(APP) -configuration Release -derivedDataPath $(DERIVED) \
 		-parallel-testing-enabled NO -only-testing:UnitTests/ModelLoadStressTests test
+
+.PHONY: compatibility-test
+compatibility-test: vendor
+	python3 scripts/compatibility/fetch.py
+	cmake -S Experiments/NoGraphicsRenderer -B build/compatibility-harness -DCMAKE_BUILD_TYPE=Release \
+		-DBUILD_TESTING=ON -DBUILD_ASSET_TOOLS=OFF \
+		$(if $(wildcard build/nographics-source/CMakeLists.txt),-DFETCHCONTENT_SOURCE_DIR_NOGRAPHICSAPI="$(CURDIR)/build/nographics-source")
+	cmake --build build/compatibility-harness --target glb-model-frame --parallel
+	python3 scripts/compatibility/verify.py build/compatibility-harness/bin/glb-model-frame
