@@ -35,5 +35,17 @@ final class GroundShadowTests: XCTestCase {
         XCTAssertLessThan(red(center), 230)
         XCTAssertEqual(red(center - 54), 255)
         XCTAssertEqual(red(center + 54), 255)
+
+        // The same caster faces away from the light. Only a double-sided
+        // material should retain its silhouette in the light depth pass.
+        for doubleSided: UInt32 in [0, 1] {
+            XCTAssertTrue(model_clear_scene(gpu))
+            XCTAssertTrue(model_geometry(gpu, vertices, 4, [0,1,2,0,2,3], 6))
+            mat.doubleSided = doubleSided
+            XCTAssertTrue(model_draw(gpu, &mat, .one))
+            XCTAssertTrue(model_readback(gpu, &pixels))
+            if doubleSided == 0 { XCTAssertEqual(red(center), 255) }
+            else { XCTAssertLessThan(red(center), 230) }
+        }
     }
 }
