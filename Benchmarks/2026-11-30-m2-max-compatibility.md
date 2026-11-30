@@ -33,6 +33,24 @@ Each process interleaved five effect modes, discarded five warmup frames and mea
 
 An initial two-pair check of the revised renderer flagged the Monocle redraw. One pair improved from 0.461 to 0.394 ms, while the other slowed from 0.337 to 0.468 ms. The 0.032 ms aggregate increase exceeded the 0.030 ms floor. Both cases passed the same 5% and 0.030 ms thresholds in the eight-pair run. Raw results include warmups, both initial comparisons, and every extended redraw profile. [Paired measurements](2026-11-30-m2-max-compatibility.jsonl.gz)
 
+## Emissive and unlit material support
+
+Release binaries at `d1a02c0` (before) and `b4e4fba` (after) ran on the same Mac using the procedure below. This comparison measures the cost of the change on previously supported models. Each model had 24 measured warm loads. Both redraw cases had eight paired profiles with all viewer effects enabled.
+
+| Original | Stage | Before median / p95 (ms) | After median / p95 (ms) |
+| --- | --- | ---: | ---: |
+| ABO collision | first-frame | 2.04 / 2.66 | 2.14 / 3.31 |
+| ABO WebP art | first-frame | 87.32 / 91.13 | 87.74 / 93.25 |
+| ABO KTX2 sofa | first-frame | 14.11 / 14.76 | 13.96 / 16.24 |
+| ABO KTX2 light | first-frame | 442.11 / 451.17 | 442.71 / 463.63 |
+| Monocle JPEG model | first-frame | 173.36 / 176.97 | 172.88 / 180.29 |
+| Monocle WebP cup | first-frame | 42.74 / 45.50 | 42.33 / 46.90 |
+| Bare triangle | first-frame | 1.51 / 2.37 | 1.49 / 2.37 |
+| ABO KTX2 sofa | redraw | 0.5020 / 0.6030 | 0.5290 / 0.6245 |
+| Monocle JPEG model | redraw | 0.4415 / 0.5990 | 0.4590 / 0.5825 |
+
+All 168 measured loads in each build produced the same foreground pixel counts as their paired run. All seven first-frame medians and both redraw medians stayed within the existing regression thresholds. The harness excludes device startup and window presentation. [Paired measurements](2026-11-30-m2-max-emissive-unlit.jsonl.gz)
+
 ## Reproduce
 
 Set `BASE` and `CANDIDATE` to the release `glb-model-frame` executables, `ABO` to the ABO GLB export directory, and `MONOCLE` to the Monocle models directory. Run from the repository root with both builds on the same device.
