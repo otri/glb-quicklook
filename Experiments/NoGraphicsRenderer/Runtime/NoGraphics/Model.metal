@@ -13,8 +13,9 @@ struct Material {
     float alphaCutoff;
     uint clampMask, separateOcclusionSlot;
 };
-struct Draw { Material mat; device const uchar *vertices, *normals, *uv; uint stride; float4 scale, translation; float4x4 worldFromClip; float4 background; float2 viewport; };
-struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; float4 solidColor; };
+struct ExtraUV { float2 metallicRoughness, normal, occlusion; };
+struct Draw { Material mat; device const uchar *vertices, *normals, *uv; uint stride; float4 scale, translation; float4x4 worldFromClip; float4 background; float2 viewport; device const ExtraUV *extraUV; };
+struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; float4 solidColor; float2 mrUV, normalUV, occlusionUV; };
 
 float3 spinY(float3 p, float angle) {
     float c = cos(angle), s = sin(angle);
@@ -28,7 +29,7 @@ Raster meshVertex(uint id, constant Draw &draw) {
         float3 n = *reinterpret_cast<device const packed_float3 *>(draw.normals + offset);
         float2 uv = *reinterpret_cast<device const packed_float2 *>(draw.uv + offset);
         p = p * draw.scale.xyz + draw.translation.xyz;
-        return {draw.mat.clipFromWorld * float4(p, 1), p, normalize(n / draw.scale.xyz), uv, 1};
+        return {draw.mat.clipFromWorld * float4(p, 1), p, normalize(n / draw.scale.xyz), uv, 1, uv, uv, uv};
     }
     Vertex v = reinterpret_cast<device const Vertex *>(draw.vertices)[id];
     float3 p = v.position.xyz, n = v.normal.xyz;
@@ -36,7 +37,9 @@ Raster meshVertex(uint id, constant Draw &draw) {
         p = spinY(p - draw.mat.spin.xyz, draw.mat.spin.w) + draw.mat.spin.xyz;
         n = spinY(n, draw.mat.spin.w);
     }
-    return {draw.mat.clipFromWorld * float4(p, 1), p, n, v.uv, float4(v.solidColor)};
+    ExtraUV extra = draw.extraUV ? draw.extraUV[id] : ExtraUV{v.uv, v.uv, v.uv};
+    return {draw.mat.clipFromWorld * float4(p, 1), p, n, v.uv, float4(v.solidColor),
+            extra.metallicRoughness, extra.normal, extra.occlusion};
 }
 
 vertex Raster modelVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)]]) {
@@ -137,7 +140,7 @@ float ambientOcclusion(Raster in, float3 n, ulong pool, constant Draw &d) {
 }
 
 float4 surfaceColor(Raster in, constant Material &m, ulong pool) {
-    float4 color = m.solid ? in.solidColor : m.baseColor;
+    float4 color = m.solid ? in.solidColor : m.baseColor * in.solidColor;
     if (m.slots.x != UINT_MAX) color *= sampleMap(pool, m.slots.x, in.uv, m, 0);
     return color;
 }
@@ -158,14 +161,14 @@ fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buff
     float alpha = m.alphaMode == 2 ? color.a : 1;
     float3 base = color.rgb;
     float3 orm = 1;
-    if (m.slots.y != UINT_MAX) orm = sampleMap(pool, m.slots.y, in.uv, m, 1).rgb;
+    if (m.slots.y != UINT_MAX) orm = sampleMap(pool, m.slots.y, in.mrUV, m, 1).rgb;
     float2 rm = saturate(m.solid ? in.uv : orm.gb * m.factors.xy);
     float3 mapped = float3(0, 0, 1);
-    if (m.slots.z != UINT_MAX) mapped = sampleMap(pool, m.slots.z, in.uv, m, 2).xyz * 2 - 1;
+    if (m.slots.z != UINT_MAX) mapped = sampleMap(pool, m.slots.z, in.normalUV, m, 2).xyz * 2 - 1;
     mapped.xy *= m.factors.z;
     float3 n = dot(in.normal, in.normal) > 1e-12 ? normalize(in.normal) : normalize(cross(dfdy(in.world), dfdx(in.world)));
     float3 dx = dfdx(in.world), dy = dfdy(in.world);
-    float2 ux = dfdx(in.uv), uy = dfdy(in.uv);
+    float2 ux = dfdx(in.normalUV), uy = dfdy(in.normalUV);
     float det = ux.x * uy.y - ux.y * uy.x;
     float3 tangent = (dx * uy.y - dy * ux.y) * sign(det);
     tangent -= n * dot(n, tangent);
@@ -179,7 +182,7 @@ fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buff
     if (m.slots.w == 2) return float4(0, rm, 1);
     if (m.slots.w == 3) return float4(n * 0.5f + 0.5f, 1);
     float3 v = normalize(m.eye.xyz - in.world);
-    float occlusion = m.separateOcclusionSlot ? sampleMap(pool, m.separateOcclusionSlot - 1, in.uv, m, 3).r : orm.r;
+    float occlusion = m.separateOcclusionSlot ? sampleMap(pool, m.separateOcclusionSlot - 1, in.occlusionUV, m, 3).r : orm.r;
     float ao = mix(1.0f, occlusion, m.occlusionStrength);
     if (m.effects & 1) ao *= ambientOcclusion(in, n, pool, draw);
     float key = m.keyLight.w;

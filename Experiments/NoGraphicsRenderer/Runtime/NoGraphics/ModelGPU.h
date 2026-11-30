@@ -57,6 +57,9 @@ void model_destroy(ModelGPU *gpu);
 bool model_set_parts(ModelGPU *gpu, const ModelPart *parts, uint32_t count);
 bool model_geometry(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
                     const uint32_t *indices, uint32_t indexCount);
+typedef struct { simd_float2 metallicRoughness, normal, occlusion; } ModelExtraUV;
+bool model_geometry_with_uvs(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
+                             const uint32_t *indices, uint32_t indexCount, const ModelExtraUV *extraUV);
 // The mapped bytes are valid until scene reset or destruction.
 const uint8_t *model_map_file(ModelGPU *gpu, const char *path, size_t length);
 typedef struct {

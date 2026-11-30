@@ -81,7 +81,8 @@ struct Target {
     }
 };
 
-struct Draw { ModelMaterial material; void *vertices, *normals, *uv; uint32_t stride; simd_float4 scale, translation; simd_float4x4 worldFromClip; simd_float4 background; simd_float2 viewport; };
+struct Draw { ModelMaterial material; void *vertices, *normals, *uv; uint32_t stride; simd_float4 scale, translation; simd_float4x4 worldFromClip; simd_float4 background; simd_float2 viewport; void *extraUV; };
+static_assert(sizeof(ModelExtraUV) == 24);
 static_assert(sizeof(ModelVertex) == 48 && offsetof(Draw, vertices) == 208);
 bool ktxOK(KTX_error_code error) {
     return error == KTX_SUCCESS;
@@ -281,11 +282,22 @@ void model_destroy(ModelGPU *g) { delete g; }
 
 bool model_geometry(ModelGPU *g, const ModelVertex *vertices, uint32_t count,
                     const uint32_t *indices, uint32_t indexCount) {
+    return model_geometry_with_uvs(g, vertices, count, indices, indexCount, nullptr);
+}
+
+bool model_geometry_with_uvs(ModelGPU *g, const ModelVertex *vertices, uint32_t count,
+                             const uint32_t *indices, uint32_t indexCount, const ModelExtraUV *extraUV) {
     if (g->file.owner || g->vertices.owner || g->indices.owner) return false;
     g->indexCount = indexCount;
-    g->vertices = gpu::create_gpu_heap(g->device, sizeof(*vertices) * count);
+    const size_t vertexBytes = sizeof(*vertices) * count;
+    const size_t uvBytes = extraUV ? sizeof(*extraUV) * count : 0;
+    g->vertices = gpu::create_gpu_heap(g->device, vertexBytes + uvBytes);
     g->indices = gpu::create_gpu_heap(g->device, sizeof(*indices) * indexCount);
     if (!g->vertices.range.cpu || !g->indices.range.cpu) return false;
+    if (extraUV) {
+        std::memcpy(g->vertices.range.cpu + vertexBytes, extraUV, uvBytes);
+        g->draw.extraUV = g->vertices.range.gpu + vertexBytes;
+    }
     g->draw.vertices = g->vertices.range.gpu;
     g->indexRange = gpu::gpu_range(g->indices);
     g->indexType = gpu::IndexType::uint32;
