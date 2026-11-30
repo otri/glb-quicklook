@@ -68,6 +68,23 @@ final class SamplerImageTests: XCTestCase {
         return url
     }
 
+    func testPercentEncodedImageBytes() throws {
+        let url = URL(fileURLWithPath: "/model.glb")
+        let budget = ModelLoadBudget()
+        let bytes = Data([0, 0xff, 0x2b, 0x2c, 0x25])
+        for (index, uri) in [
+            "data:image/png,%00%fF+%2c%25",
+            "data:image/png;base64," + bytes.base64EncodedString().map { String(format: "%%%02X", $0.asciiValue!) }.joined()
+        ].enumerated() {
+            _ = try budget.registerImage(uri, at: index, relativeTo: url)
+            XCTAssertEqual(try budget.imageResource(at: index), bytes)
+        }
+        for invalid in ["%f", "%0g"] {
+            _ = try budget.registerImage("data:image/png," + invalid, at: 2, relativeTo: url)
+            XCTAssertThrowsError(try budget.imageResource(at: 2))
+        }
+    }
+
     func testSamplerPixelsAndImageStorage() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
