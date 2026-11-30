@@ -51,6 +51,11 @@ def main():
     parser.add_argument("--warmups", type=int, default=2)
     parser.add_argument("--redraw", type=Path, action="append", default=[],
                         help="Also measure steady GPU redraws for this asset (repeatable)")
+    parser.add_argument("--check-regressions", action="store_true",
+                        help="Fail on median slowdowns exceeding both relative and absolute thresholds")
+    parser.add_argument("--regression-percent", type=float, default=5.0)
+    parser.add_argument("--first-frame-floor-ms", type=float, default=0.5)
+    parser.add_argument("--redraw-floor-ms", type=float, default=0.03)
     parser.add_argument("--output", type=Path, required=True, help="Raw paired JSONL results")
     parser.add_argument("models", type=Path, nargs="+")
     args = parser.parse_args()
@@ -60,6 +65,13 @@ def main():
     binaries = {key: getattr(args, key).resolve(strict=True) for key in order(0)}
     by_model = {p: [] for p in paths}
     errors = 0
+    regressions = []
+
+    def check(stage, path, base, candidate, floor):
+        delta = candidate - base
+        if delta > floor and delta > base * args.regression_percent / 100:
+            regressions.append(f"{stage} {path.name}: +{delta:.3f} ms ({100 * delta / base:.1f}%)")
+
     with args.output.open("w") as raw:
         with ExitStack() as stack:
             processes = {key: stack.enter_context(subprocess.Popen(
@@ -82,22 +94,35 @@ def main():
                     process.stdin.close()
         print("First frame (ms)                        baseline p50/p95   candidate p50/p95    pixels baseline/candidate")
         for path, pairs in by_model.items():
-            stats, pixels = [], []
+            stats, pixels, medians = [], [], []
             for key in order(0):
                 ok = [p[key] for p in pairs if "firstFrameMS" in p[key]]
                 stats.append("failed" if not ok else "%8.2f/%-8.2f" % percentiles([r["firstFrameMS"] for r in ok]))
+                if ok:
+                    medians.append(median(r["firstFrameMS"] for r in ok))
                 counts = sorted({r["modelPixels"] for r in ok})
                 pixels.append(",".join(map(str, counts)) or "none")
             print(f"{path.name:35s} {stats[0]:>18} {stats[1]:>18}    {'/'.join(pixels)}")
+            if len(medians) == 2:
+                check("First frame", path, *medians, args.first_frame_floor_ms)
         for path in args.redraw:
             path = path.resolve(strict=True)
+            draw_medians = {key: [] for key in order(0)}
             for lap in range(2):
                 pair = {"path": str(path), "round": lap, "stage": "redraw"}
                 for key in order(lap):
                     pair[key] = redraw(binaries[key], path)
+                    draw_medians[key].append(pair[key][7]["medianMS"])
                 print(json.dumps(pair), file=raw, flush=True)
                 print(f"Steady redraw {path.name}, pair {lap + 1}, all effects: "
                       f"baseline {pair['baseline'][7]}, candidate {pair['candidate'][7]}")
+            check("All-effects redraw", path, *(median(draw_medians[k]) for k in order(0)),
+                  args.redraw_floor_ms)
+    print(f"{len(regressions)} threshold exceedances across {len(paths)} load and {len(args.redraw)} redraw cases")
+    for finding in regressions:
+        print(finding)
+    if args.check_regressions and regressions:
+        raise SystemExit(1)
     if errors:
         raise SystemExit(f"{errors} warmup or measured loads failed or had zero visible pixels")
 
