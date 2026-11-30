@@ -48,6 +48,8 @@ mesh, texture, and framing cases plus valid recovery controls. Regenerate it wit
 
 The app, extension and offscreen harness share [GLB loading and feature checks](Sources/Renderer/Loading/) and the [Metal renderer](Experiments/NoGraphicsRenderer/README.md). The renderer supports vertex colors, independent material UV sets and `KHR_texture_transform`. Rigid animated meshes open at their authored pose. See the [pinned sample suite](scripts/compatibility/README.md) for tested assets and known gaps.
 
+For renderer changes, compare Release builds on the same Mac with the [paired first-frame and redraw benchmark](Benchmarks/2026-11-30-m2-max-compatibility.md#reproduce). Its optional regression check measures the original GLB through GPU completion and reports per-model median and p95.
+
 ## License
 
 [MIT](LICENSE)
