@@ -88,18 +88,31 @@ static_assert(sizeof(ModelExtraUV) == 32 && sizeof(ModelVertex) == 48);
 static_assert(offsetof(ModelMaterial, emissiveFactor) == 208 && offsetof(ModelMaterial, emissiveSlot) == 224);
 static_assert(offsetof(Draw, vertices) == sizeof(ModelMaterial));
 
-enum class MaterialShader { standard, multiUV, emissive, emissiveUV, unlit, count };
+enum class MaterialShader { standard, multiUV, emissive, emissiveUV, unlit, builtIn, linearClamp, linearRepeat, count };
 struct ShaderNames { const char *vertex, *fragment; };
 constexpr std::array<ShaderNames, size_t(MaterialShader::count)> shaders{{
     {"modelVertex", "modelFragment"}, {"multiUVVertex", "multiUVFragment"},
     {"modelVertex", "emissiveFragment"}, {"emissiveUVVertex", "emissiveUVFragment"},
-    {"modelVertex", "unlitFragment"}
+    {"modelVertex", "unlitFragment"}, {"triangleVertex", "builtInFragment"},
+    {"triangleVertex", "linearClampFragment"}, {"triangleVertex", "linearRepeatFragment"}
 }};
 
-MaterialShader materialShader(const ModelMaterial &m, bool multiUV) {
+MaterialShader materialShader(const ModelMaterial &m, const Draw &draw, bool triangle) {
+    const bool multiUV = draw.extraUV != nullptr;
     if (m.unlit == 1 || (m.unlit == 2 && simd_all(m.emissiveFactor == 0.0f))) return MaterialShader::unlit;
     if (simd_any(m.emissiveFactor != 0.0f)) return multiUV ? MaterialShader::emissiveUV : MaterialShader::emissive;
-    return multiUV ? MaterialShader::multiUV : MaterialShader::standard;
+    if (multiUV) return MaterialShader::multiUV;
+    if (!triangle || draw.tangents) return MaterialShader::standard;
+    uint32_t roles = (m.slots.x != UINT32_MAX) | ((m.slots.y != UINT32_MAX) << 1) |
+                     ((m.slots.z != UINT32_MAX) << 2) | ((m.separateOcclusionSlot != 0) << 3);
+    for (size_t i = 0; i < 4; ++i)
+        if (m.customSamplers[i] && (roles & (1u << i))) return MaterialShader::standard;
+    if (!(m.nearestMipMask & roles)) {
+        uint32_t axes = roles | (roles << 4);
+        if (!(m.clampMask & axes)) return MaterialShader::linearRepeat;
+        if ((m.clampMask & axes) == axes) return MaterialShader::linearClamp;
+    }
+    return MaterialShader::builtIn;
 }
 bool ktxOK(KTX_error_code error) {
     return error == KTX_SUCCESS;
@@ -230,7 +243,7 @@ static ModelGPU *createModel(uint32_t width, uint32_t height, bool interactive) 
     g->timeline = gpu::create_timeline_semaphore(g->device);
     g->root = gpu::create_gpu_heap(g->device, sizeof(Draw));
     if ((!interactive && (!g->colorView || !g->depthView)) || !g->descriptors || !g->pool ||
-        !g->timeline || !g->root.range.cpu || !materialPipeline(g.get(), MaterialShader::standard, false)) return nullptr;
+        !g->timeline || !g->root.range.cpu || !materialPipeline(g.get(), MaterialShader::linearRepeat, false)) return nullptr;
     return g.release();
 }
 
@@ -788,7 +801,7 @@ static bool drawModel(ModelGPU *g, const ModelMaterial *material, simd_float4 ba
             partDepth = simd_mul(material->clipFromWorld, v[idx[0]].position).w;
         }
         const auto &rangeMaterial = g->parts.empty() ? *material : g->parts[i].material;
-        auto shader = materialShader(rangeMaterial, g->draw.extraUV != nullptr);
+        auto shader = materialShader(rangeMaterial, g->draw, topology == gpu::PrimitiveTopology::triangles);
         auto *pipeline = materialPipeline(g, shader, alpha == 2, rangeMaterial.doubleSided);
         if (!pipeline) return false;
         ranges.push_back({root, {static_cast<byte *>(g->indexRange.gpu) + offset, n * stride}, n, alpha, topology, partDepth, pipeline});

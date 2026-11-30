@@ -20,6 +20,8 @@ struct LightingUV { float2 metallicRoughness, normalUV, occlusion; };
 struct ExtraUV { LightingUV lighting; float2 emissiveUV; };
 struct Draw { Material mat; device const uchar *vertices, *normals, *uv; uint stride; float4 scale, translation; float4x4 worldFromClip; float4 background; float2 viewport; device const ExtraUV *extraUV; device const float4 *tangents; };
 struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; float4 solidColor; float4 tangent; float pointSize [[point_size]]; };
+// Single-UV triangles without an authored tangent use the original interpolator layout.
+struct TriangleRaster { float4 clip [[position]]; float3 world, normal; float2 uv; float4 solidColor; };
 struct MultiUVRaster { Raster base; LightingUV uv; };
 struct EmissiveUVRaster { Raster base; ExtraUV uv; };
 
@@ -52,6 +54,11 @@ vertex Raster modelVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)
     return meshVertex(id, draw);
 }
 
+vertex TriangleRaster triangleVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)]]) {
+    Raster v = meshVertex(id, draw);
+    return {v.clip, v.world, v.normal, v.uv, v.solidColor};
+}
+
 vertex MultiUVRaster multiUVVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)]]) {
     return {meshVertex(id, draw), draw.extraUV[id].lighting};
 }
@@ -67,11 +74,20 @@ float4 sampleLinear(texture2d<float> map, float2 uv, bool nearestMip) {
     return nearestMip ? map.sample(nearest, uv) : map.sample(linear, uv);
 }
 
+enum class Sampling { material, builtIn, linearClamp, linearRepeat };
+
+template<Sampling sampling = Sampling::material>
 float4 sampleMap(ulong base, uint slot, float2 uv, constant Material &m, uint role) {
     ulong id = base + slot + (slot >= 3 ? 3 : 0);
     auto map = *reinterpret_cast<thread texture2d<float>*>(&id);
-    ulong custom = m.customSamplers[role];
-    if (custom) return map.sample(*reinterpret_cast<thread sampler *>(&custom), uv);
+    if (sampling == Sampling::linearClamp)
+        return sampleLinear<s_address::clamp_to_edge, t_address::clamp_to_edge>(map, uv, false);
+    if (sampling == Sampling::linearRepeat)
+        return sampleLinear<s_address::repeat, t_address::repeat>(map, uv, false);
+    if (sampling == Sampling::material) {
+        ulong custom = m.customSamplers[role];
+        if (custom) return map.sample(*reinterpret_cast<thread sampler *>(&custom), uv);
+    }
     uint bit = 1u << role;
     bool nearest = m.nearestMipMask & bit;
     bool clampT = m.clampMask & (role == 4 ? 1u << 9 : bit << 4);
@@ -155,9 +171,10 @@ float ambientOcclusion(Raster in, float3 n, ulong pool, constant Draw &d) {
     return saturate(1 - 1.5f * sum / 8);
 }
 
+template<Sampling sampling = Sampling::material>
 float4 surfaceColor(Raster in, constant Material &m, ulong pool) {
     float4 color = m.solid ? in.solidColor : m.baseColor * in.solidColor;
-    if (m.slots.x != UINT_MAX) color *= sampleMap(pool, m.slots.x, in.uv, m, 0);
+    if (m.slots.x != UINT_MAX) color *= sampleMap<sampling>(pool, m.slots.x, in.uv, m, 0);
     return color;
 }
 
@@ -176,21 +193,22 @@ fragment void coverageDepth(Raster in [[stage_in]], bool front [[front_facing]],
     if (alpha < cutoff) discard_fragment();
 }
 
+template<Sampling sampling = Sampling::material>
 float4 shadeModel(Raster in, LightingUV uv, constant Draw &draw, ulong pool, bool front) {
     constant Material &m = draw.mat;
-    float4 color = surfaceColor(in, m, pool);
+    float4 color = surfaceColor<sampling>(in, m, pool);
     if (m.alphaMode == 1 && color.a < m.alphaCutoff) discard_fragment();
     float alpha = m.alphaMode == 2 ? color.a : 1;
     float3 base = color.rgb;
     float3 orm = 1;
-    if (m.slots.y != UINT_MAX) orm = sampleMap(pool, m.slots.y, uv.metallicRoughness, m, 1).rgb;
+    if (m.slots.y != UINT_MAX) orm = sampleMap<sampling>(pool, m.slots.y, uv.metallicRoughness, m, 1).rgb;
     float2 rm = saturate(m.solid ? in.uv : orm.gb * m.factors.xy);
     float3 dx = dfdx(in.world), dy = dfdy(in.world);
     float3 geometric = cross(dy, dx) * (front ? 1.0f : -1.0f);
     float3 normal = dot(in.normal, in.normal) > 1e-12f ? in.normal : geometric;
     float3 n = dot(normal, normal) > 1e-20f ? normalize(normal) : float3(0, 0, 1);
     if (m.slots.z != UINT_MAX) {
-        float3 mapped = sampleMap(pool, m.slots.z, uv.normalUV, m, 2).xyz * 2 - 1;
+        float3 mapped = sampleMap<sampling>(pool, m.slots.z, uv.normalUV, m, 2).xyz * 2 - 1;
         mapped.xy *= m.factors.z;
         float3 tangent = in.tangent.xyz;
         float handedness = in.tangent.w;
@@ -213,7 +231,7 @@ float4 shadeModel(Raster in, LightingUV uv, constant Draw &draw, ulong pool, boo
     if (m.slots.w == 2) return float4(0, rm, 1);
     if (m.slots.w == 3) return float4(n * 0.5f + 0.5f, 1);
     float3 v = normalize(m.eye.xyz - in.world);
-    float occlusion = m.separateOcclusionSlot ? sampleMap(pool, m.separateOcclusionSlot - 1, uv.occlusion, m, 3).r : orm.r;
+    float occlusion = m.separateOcclusionSlot ? sampleMap<sampling>(pool, m.separateOcclusionSlot - 1, uv.occlusion, m, 3).r : orm.r;
     float ao = mix(1.0f, occlusion, m.occlusionStrength);
     if (m.effects & 1) ao *= ambientOcclusion(in, n, pool, draw);
     float key = m.keyLight.w;
@@ -221,6 +239,27 @@ float4 shadeModel(Raster in, LightingUV uv, constant Draw &draw, ulong pool, boo
     return float4(key * illuminate(n, v, m.keyLight.xyz, base, rm.x, rm.y)
                 + mix(1.0f, ao, 0.65f) * m.fillLight.w * illuminate(n, v, m.fillLight.xyz, base, rm.x, rm.y)
                 + 0.055f * ao * base * (1-rm.y), alpha);
+}
+
+template<Sampling sampling>
+float4 shadeTriangle(TriangleRaster in, constant Draw &draw, ulong pool, bool front) {
+    Raster v = {in.clip, in.world, in.normal, in.uv, in.solidColor, 0, 1};
+    return shadeModel<sampling>(v, {in.uv, in.uv, in.uv}, draw, pool, front);
+}
+
+fragment float4 builtInFragment(TriangleRaster in [[stage_in]], bool front [[front_facing]],
+                                constant Draw &draw [[buffer(0)]], constant ulong &pool [[buffer(1)]]) {
+    return shadeTriangle<Sampling::builtIn>(in, draw, pool, front);
+}
+
+fragment float4 linearClampFragment(TriangleRaster in [[stage_in]], bool front [[front_facing]],
+                                constant Draw &draw [[buffer(0)]], constant ulong &pool [[buffer(1)]]) {
+    return shadeTriangle<Sampling::linearClamp>(in, draw, pool, front);
+}
+
+fragment float4 linearRepeatFragment(TriangleRaster in [[stage_in]], bool front [[front_facing]],
+                                constant Draw &draw [[buffer(0)]], constant ulong &pool [[buffer(1)]]) {
+    return shadeTriangle<Sampling::linearRepeat>(in, draw, pool, front);
 }
 
 fragment float4 modelFragment(Raster in [[stage_in]], bool front [[front_facing]], constant Draw &draw [[buffer(0)]],
