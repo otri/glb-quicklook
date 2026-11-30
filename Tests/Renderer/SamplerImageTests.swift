@@ -39,6 +39,9 @@ final class SamplerImageTests: XCTestCase {
             try image.write(to: directory.appendingPathComponent("my map"))
             doc["images"] = [["uri": "my%20map"]]
         }
+        var images = try XCTUnwrap(doc["images"] as? [[String: Any]])
+        images.append(["uri": "https://example.invalid/unused.png"])
+        doc["images"] = images
         doc["bufferViews"] = views
         doc["buffers"] = [["byteLength": bin.count]]
         doc["textures"] = [["source": 0, "sampler": 0]]
@@ -48,6 +51,11 @@ final class SamplerImageTests: XCTestCase {
         doc["materials"] = [["doubleSided": true, "pbrMetallicRoughness": ["baseColorTexture": ["index": 0]],
                              "extensions": ["KHR_materials_unlit": [String: Any]()]]]
         var json = try JSONSerialization.data(withJSONObject: doc)
+        if storage == .dataURI {
+            let encoded = String(decoding: json, as: UTF8.self)
+            XCTAssertTrue(encoded.contains(#"image\/"#))
+            if mime == "image/jpeg" { XCTAssertTrue(encoded.contains(#"base64,\/9j\/"#)) }
+        }
         while !json.count.isMultiple(of: 4) { json.append(32) }
         while !bin.count.isMultiple(of: 4) { bin.append(0) }
         var data = Data()
