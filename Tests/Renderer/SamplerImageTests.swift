@@ -11,12 +11,12 @@ final class SamplerImageTests: XCTestCase {
             bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 6, bitsPerPixel: 24))
         let bytes = try XCTUnwrap(image.bitmapData)
-        for (i, byte) in [UInt8](arrayLiteral: 255, 0, 0, 0, 255, 0).enumerated() { bytes[i] = byte }
+        for (i, byte) in [UInt8(255), 0, 0, 0, 255, 0].enumerated() { bytes[i] = byte }
         return try XCTUnwrap(image.representation(using: format, properties: [:]))
     }
 
     private func writeModel(_ directory: URL, image: Data, mime: String, storage: Storage,
-                            s: Int, t: Int, min: Int, mag: Int, u: Float) throws -> URL {
+                            s: Int, t: Int, min: Int, mag: Int, u: Float, span: Float = 0) throws -> URL {
         let template = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Fixtures/ClampAVIFOcclusion.glb")
         let original = try Data(contentsOf: template)
@@ -24,7 +24,8 @@ final class SamplerImageTests: XCTestCase {
         var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: original[20..<20 + length]) as? [String: Any])
         var bin = Data(original[(28 + length)..<(28 + length + 68)])
         for offset in stride(from: 44, to: 68, by: 8) {
-            withUnsafeBytes(of: u) { bin.replaceSubrange(offset..<offset + 4, with: $0) }
+            let coordinate = offset == 52 ? u + span : u
+            withUnsafeBytes(of: coordinate) { bin.replaceSubrange(offset..<offset + 4, with: $0) }
         }
         var views = Array(try XCTUnwrap(doc["bufferViews"] as? [[String: Any]]).prefix(3))
         switch storage {
@@ -66,9 +67,9 @@ final class SamplerImageTests: XCTestCase {
         let gpu = try XCTUnwrap(model_create(64, 64))
         defer { model_destroy(gpu) }
         let png = try makeImage(.png)
-        func color(_ storage: Storage, _ wrap: Int, _ min: Int, _ mag: Int, _ u: Float) throws -> SIMD3<Int> {
+        func color(_ storage: Storage, _ wrap: Int, _ min: Int, _ mag: Int, _ u: Float, span: Float = 0) throws -> SIMD3<Int> {
             let url = try writeModel(directory, image: png, mime: "image/png", storage: storage,
-                                     s: wrap, t: 33648, min: min, mag: mag, u: u)
+                                     s: wrap, t: 33648, min: min, mag: mag, u: u, span: span)
             var m = try GLBModel(url).prepare(on: gpu, material: ModelMaterial())
             m.clipFromWorld = matrix_identity_float4x4
             m.clipFromWorld.columns.3.z = 0.5
@@ -90,6 +91,17 @@ final class SamplerImageTests: XCTestCase {
         XCTAssertEqual(mirrored, clamped)
         XCTAssertGreaterThan(mixed.x, 100)
         XCTAssertGreaterThan(mixed.y, 100)
+
+        // 26 U repeats across a 32-pixel triangle give log2(52/32) ≈ 0.7.
+        // Nearest mip selects the averaged 1×1 level. Trilinear blends it
+        // with a red or green base texel. A nonmipmapped sampler stays sharp.
+        let noMip = try color(.dataURI, 10497, 9728, 9729, 0, span: 26)
+        let nearestMip = try color(.dataURI, 10497, 9984, 9729, 0, span: 26)
+        let linearMip = try color(.dataURI, 10497, 9986, 9729, 0, span: 26)
+        XCTAssertGreaterThan(abs(noMip.x - noMip.y), 240)
+        XCTAssertLessThan(abs(nearestMip.x - nearestMip.y), 8)
+        XCTAssertGreaterThan(abs(linearMip.x - linearMip.y), 15)
+        XCTAssertLessThan(abs(linearMip.x - linearMip.y), 190)
 
         let jpeg = try makeImage(.jpeg)
         for storage in [Storage.dataURI, .relativeFile] {
