@@ -31,14 +31,16 @@ final class GLBPreflightTests: XCTestCase {
     }
 
     func testSparseTriangleAppliesZeroAndInterleavedBases() throws {
-        let url = corpus.deletingLastPathComponent().appendingPathComponent("SparseTriangle.glb")
-        try GLBPreflight.validate(url: url)
-        let asset = try GLTFAsset(url: url)
-        try validateDecodedSparseAccessors(asset)
-        XCTAssertEqual(packedFloat3Array(for: asset.accessors[0]), [.zero, SIMD3(1, 0, 0), SIMD3(0, 1, 0)])
-        let green = SIMD4<Float>(0, 1, 0, 1)
-        XCTAssertEqual(packedFloat4Array(for: asset.accessors[1]), [green, SIMD4(1, 0, 0, Float(128) / 255), green])
-        XCTAssertEqual(packedUInt32Array(for: asset.accessors[2]), [0, 2, 1])
+        for name in ["SparseTriangle", "CompressedSparseTriangle"] {
+            let url = corpus.deletingLastPathComponent().appendingPathComponent(name + ".glb")
+            try GLBPreflight.validate(url: url)
+            let asset = try GLTFAsset(url: url)
+            try validateDecodedSparseAccessors(asset)
+            XCTAssertEqual(packedFloat3Array(for: asset.accessors[0]), [.zero, SIMD3(1, 0, 0), SIMD3(0, 1, 0)])
+            let green = SIMD4<Float>(0, 1, 0, 1)
+            XCTAssertEqual(packedFloat4Array(for: asset.accessors[1]), [green, SIMD4(1, 0, 0, Float(128) / 255), green])
+            XCTAssertEqual(packedUInt32Array(for: asset.accessors[2]), [0, 2, 1])
+        }
     }
 
     func testUnsafeInputsAreRejectedBeforeNativeLoading() throws {
