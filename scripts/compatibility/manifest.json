@@ -1,0 +1,48 @@
+{
+  "repository": "https://github.com/KhronosGroup/glTF-Sample-Assets",
+  "revision": "e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea",
+  "assets": [
+    {
+      "name": "Box",
+      "path": "Models/Box/glTF-Binary/Box.glb",
+      "size": 1664,
+      "sha256": "ed52f7192b8311d700ac0ce80644e3852cd01537e4d62241b9acba023da3d54e"
+    },
+    {
+      "name": "BoxVertexColors",
+      "path": "Models/BoxVertexColors/glTF-Binary/BoxVertexColors.glb",
+      "size": 1924,
+      "sha256": "9c48227f33b0ba2fbcf23b98ebf60d1c8ae0c6e6c5281e0aa3cc58affee10382"
+    },
+    {
+      "name": "VertexColorTest",
+      "path": "Models/VertexColorTest/glTF-Binary/VertexColorTest.glb",
+      "size": 26220,
+      "sha256": "58006bdcff8084339da0f6e24400160890638c16dbcb83c362ccaf150e8c6e10"
+    },
+    {
+      "name": "MultiUVTest",
+      "path": "Models/MultiUVTest/glTF-Binary/MultiUVTest.glb",
+      "size": 43004,
+      "sha256": "f5352cced402b595ab7f1e4971852fbf33cef8d22351e45caafb072e31d5008a"
+    },
+    {
+      "name": "TextureTransformMultiTest",
+      "path": "Models/TextureTransformMultiTest/glTF-Binary/TextureTransformMultiTest.glb",
+      "size": 388264,
+      "sha256": "569aedb53822d5721e7e06af5983348683d4b2ffb1d469338ad4f02bf6a74911"
+    },
+    {
+      "name": "BoxAnimated",
+      "path": "Models/BoxAnimated/glTF-Binary/BoxAnimated.glb",
+      "size": 11944,
+      "sha256": "ad0d18d9a21df0d7c2bd3890e60ce69d60d39a55d9b82bacea7e77ac9e583839"
+    },
+    {
+      "name": "UnlitTest",
+      "path": "Models/UnlitTest/glTF-Binary/UnlitTest.glb",
+      "size": 3992,
+      "sha256": "e07b68c6fd9fbf73d372c610a681b89d6b013bdd1a506e46a411df82210a2481"
+    }
+  ]
+}
