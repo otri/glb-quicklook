@@ -43,6 +43,12 @@
       "path": "Models/UnlitTest/glTF-Binary/UnlitTest.glb",
       "size": 3992,
       "sha256": "e07b68c6fd9fbf73d372c610a681b89d6b013bdd1a506e46a411df82210a2481"
+    },
+    {
+      "name": "ChairDamaskPurplegold",
+      "path": "Models/ChairDamaskPurplegold/glTF-Binary/ChairDamaskPurplegold.glb",
+      "size": 2028924,
+      "sha256": "9862ff753f25ca6738bf5924afbfde01b794fae73db3f94bcd8cdc7cc570d9bb"
     }
   ]
 }

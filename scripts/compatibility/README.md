@@ -9,9 +9,12 @@ Run `python3 scripts/compatibility/fetch.py` from any directory. The script down
 | VertexColorTest | `COLOR_0` multiplied with base color | © 2018 Analytical Graphics, Inc.; Ed Mackey, CC BY 4.0 |
 | MultiUVTest | `TEXCOORD_0` and `TEXCOORD_1` | © 2017 Hilo 3D, CC BY 4.0; Khronos Group logo subject to trademark terms |
 | TextureTransformMultiTest | `KHR_texture_transform`, including UV1; also uses clearcoat and unlit | © 2020 Analytical Graphics, Inc.; Ed Mackey, CC BY 4.0 |
+| ChairDamaskPurplegold | Core base color, metallic-roughness, and normal texture transforms; UV1 occlusion; optional sheen and specular | © 2021 Wayfair; Eric Chadwick, CC BY 4.0 |
 | BoxAnimated | Rigid translation and rotation animation | © 2017 Cesium, CC BY 4.0 |
 | UnlitTest | Required `KHR_materials_unlit` | © 2019 Analytical Graphics, Inc.; Ed Mackey, CC BY 4.0 |
 
 See each model's `Models/<name>/README.md` at the pinned [upstream revision](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models) for details and reference images. License texts: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode), [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode), and [Khronos trademark terms](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/LICENSES/LicenseRef-LegalMark-Khronos.txt).
 
 This compact suite does not cover skinning, morph animation, compressed geometry or textures, or the full range of material extensions. Downloading or parsing a sample does not establish visual or animation compatibility; compare rendered results with upstream references.
+
+The local `glb-model-frame verify-models` harness rendered ChairDamaskPurplegold (45,249 model pixels). This confirms a frame was produced, not that its transforms or optional sheen/specular match the upstream reference. The same harness rejected MultiUVTest and TextureTransformMultiTest with `Emissive materials are not supported.` These remain useful expected-rejection samples until emissive materials are supported. Upstream TextureTransformTest has no original binary GLB at this revision.
