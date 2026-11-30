@@ -23,8 +23,11 @@ typedef struct {
     simd_float4 spin; // normalized pivot xyz, rotation about Y in radians
     uint32_t alphaMode; // glTF OPAQUE, MASK, BLEND
     float alphaCutoff;
-    uint32_t clampMask; // bits 0..3 clamp S, bits 4..7 clamp T, one per map
+    uint32_t clampMask; // roles 0..3 use bits 0..3 (S) and 4..7 (T); emissive uses bits 8 (S), 9 (T)
     uint32_t separateOcclusionSlot; // slot plus one, zero uses the packed red channel
+    simd_float3 emissiveFactor;
+    uint32_t emissiveSlot; // slot plus one, zero uses the constant factor
+    uint32_t unlit;
 } ModelMaterial;
 typedef struct { ModelMaterial material; uint32_t count; } ModelPart;
 
@@ -57,7 +60,7 @@ void model_destroy(ModelGPU *gpu);
 bool model_set_parts(ModelGPU *gpu, const ModelPart *parts, uint32_t count);
 bool model_geometry(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
                     const uint32_t *indices, uint32_t indexCount);
-typedef struct { simd_float2 metallicRoughness, normal, occlusion; } ModelExtraUV;
+typedef struct { simd_float2 metallicRoughness, normal, occlusion, emissive; } ModelExtraUV;
 bool model_geometry_with_uvs(ModelGPU *gpu, const ModelVertex *vertices, uint32_t count,
                              const uint32_t *indices, uint32_t indexCount, const ModelExtraUV *extraUV);
 // The mapped bytes are valid until scene reset or destruction.

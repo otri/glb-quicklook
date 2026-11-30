@@ -12,11 +12,15 @@ struct Material {
     uint alphaMode;
     float alphaCutoff;
     uint clampMask, separateOcclusionSlot;
+    float3 emissiveFactor;
+    uint emissiveSlot, unlit;
 };
-struct ExtraUV { float2 metallicRoughness, normalUV, occlusion; };
+struct LightingUV { float2 metallicRoughness, normalUV, occlusion; };
+struct ExtraUV { LightingUV lighting; float2 emissiveUV; };
 struct Draw { Material mat; device const uchar *vertices, *normals, *uv; uint stride; float4 scale, translation; float4x4 worldFromClip; float4 background; float2 viewport; device const ExtraUV *extraUV; };
 struct Raster { float4 clip [[position]]; float3 world, normal; float2 uv; float4 solidColor; };
-struct MultiUVRaster { Raster base; ExtraUV uv; };
+struct MultiUVRaster { Raster base; LightingUV uv; };
+struct EmissiveUVRaster { Raster base; ExtraUV uv; };
 
 float3 spinY(float3 p, float angle) {
     float c = cos(angle), s = sin(angle);
@@ -46,6 +50,10 @@ vertex Raster modelVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)
 }
 
 vertex MultiUVRaster multiUVVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)]]) {
+    return {meshVertex(id, draw), draw.extraUV[id].lighting};
+}
+
+vertex EmissiveUVRaster emissiveUVVertex(uint id [[vertex_id]], constant Draw &draw [[buffer(0)]]) {
     return {meshVertex(id, draw), draw.extraUV[id]};
 }
 
@@ -61,8 +69,8 @@ float4 sampleMap(ulong base, uint slot, float2 uv, constant Material &m, uint ro
     auto map = *reinterpret_cast<thread texture2d<float>*>(&id);
     uint bit = 1u << role;
     bool nearest = m.nearestMipMask & bit;
-    bool clampT = m.clampMask & (bit << 4);
-    if (m.clampMask & bit) {
+    bool clampT = m.clampMask & (role == 4 ? 1u << 9 : bit << 4);
+    if (m.clampMask & (role == 4 ? 1u << 8 : bit)) {
         return clampT ? sampleLinear<s_address::clamp_to_edge, t_address::clamp_to_edge>(map, uv, nearest)
                       : sampleLinear<s_address::clamp_to_edge, t_address::repeat>(map, uv, nearest);
     }
@@ -156,7 +164,7 @@ fragment void coverageDepth(Raster in [[stage_in]], constant Draw &draw [[buffer
     if (alpha < cutoff) discard_fragment();
 }
 
-float4 shadeModel(Raster in, ExtraUV uv, constant Draw &draw, ulong pool) {
+float4 shadeModel(Raster in, LightingUV uv, constant Draw &draw, ulong pool) {
     constant Material &m = draw.mat;
     float4 color = surfaceColor(in, m, pool);
     if (m.alphaMode == 1 && color.a < m.alphaCutoff) discard_fragment();
@@ -202,6 +210,34 @@ fragment float4 modelFragment(Raster in [[stage_in]], constant Draw &draw [[buff
 fragment float4 multiUVFragment(MultiUVRaster in [[stage_in]], constant Draw &draw [[buffer(0)]],
                                 constant ulong &pool [[buffer(1)]]) {
     return shadeModel(in.base, in.uv, draw, pool);
+}
+
+float4 shadeEmissive(Raster in, LightingUV uv, float2 emissiveUV, constant Draw &draw, ulong pool) {
+    float4 color = shadeModel(in, uv, draw, pool);
+    if (draw.mat.slots.w == 0) {
+        float3 emission = draw.mat.emissiveFactor;
+        if (draw.mat.emissiveSlot)
+            emission *= sampleMap(pool, draw.mat.emissiveSlot - 1, emissiveUV, draw.mat, 4).rgb;
+        color.rgb += emission;
+    }
+    return color;
+}
+
+fragment float4 emissiveFragment(Raster in [[stage_in]], constant Draw &draw [[buffer(0)]],
+                                 constant ulong &pool [[buffer(1)]]) {
+    return shadeEmissive(in, {in.uv, in.uv, in.uv}, in.uv, draw, pool);
+}
+
+fragment float4 emissiveUVFragment(EmissiveUVRaster in [[stage_in]], constant Draw &draw [[buffer(0)]],
+                                   constant ulong &pool [[buffer(1)]]) {
+    return shadeEmissive(in.base, in.uv.lighting, in.uv.emissiveUV, draw, pool);
+}
+
+fragment float4 unlitFragment(Raster in [[stage_in]], constant Draw &draw [[buffer(0)]],
+                              constant ulong &pool [[buffer(1)]]) {
+    float4 color = surfaceColor(in, draw.mat, pool);
+    if (draw.mat.alphaMode == 1 && color.a < draw.mat.alphaCutoff) discard_fragment();
+    return float4(color.rgb, draw.mat.alphaMode == 2 ? color.a : 1);
 }
 
 struct ScreenVertex { float4 position [[position]]; float2 uv; };
